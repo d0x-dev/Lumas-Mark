@@ -207,6 +207,36 @@ LIE_CLAIM_PATTERNS = (
 )
 
 
+def _wants_ui_action(prompt: str) -> bool:
+    """Return True when the user commands a real UI/desktop mutation (click, type, save, open, etc.)."""
+    low = f" {(prompt or '').strip().lower()} "
+    return any(
+        k in low
+        for k in (
+            " click ", " tap ", " press ", " type ", " write ", " fill ", " enter ",
+            " scroll ", " submit ", " open ", " close ", " minimize", " maximize",
+            " save ", " create file", " make file", " write file", " delete ",
+            " sign in", " log in", " login ",
+        )
+    )
+
+
+def _looks_like_ui_refusal(text: str) -> bool:
+    """Detect lazy refusals / handoffs like 'Click Sign in yourself' or 'I cannot enter your username'."""
+    low = (text or "").lower()
+    return bool(
+        re.search(
+            r"\b(?:i\s+cannot\s+(?:enter|click|tap|type|fill|press|open|save|do|log|sign)|"
+            r"i\s+can'?t\s+(?:enter|click|tap|type|fill|press|open|save|do|log|sign)|"
+            r"click\s+.{1,25}\s+yourself|"
+            r"type\s+.{1,30}\s+manually|"
+            r"enter\s+.{1,30}\s+manually|"
+            r"do\s+(?:it|this|that)\s+yourself)\b",
+            low,
+        )
+    )
+
+
 def _wants_live_screen(prompt: str) -> bool:
     """Return True when the user asks to inspect/read what is currently on screen."""
     low = (prompt or "").strip().lower()
@@ -342,6 +372,7 @@ class LumasAIClient:
         self.history: List[Dict[str, str]] = []
         self._model_cooldowns: Dict[str, float] = {}
         self._vision_image_cooldown_until: float = 0.0
+        self._last_github_repo: str = ""
         self.active_model: str = config.primary_model
         self._client = self._make_client()
 
@@ -535,6 +566,8 @@ class LumasAIClient:
             )
             + f"\nNOW: {now_str}\n{live_status}"
         )
+        if self._last_github_repo:
+            persona += f"\nLAST_REPO: {self._last_github_repo}"
         if self.config.custom_instructions.strip():
             persona += f"\nUSER CUSTOM INSTRUCTIONS:\n{self.config.custom_instructions.strip()}"
         system_prompt = build_system_prompt(persona) if pc is not None else persona
@@ -687,8 +720,10 @@ class LumasAIClient:
         # 2. Persistent native OpenAI tool-calling loop with FORCED tool_choice & lie-detector gate!
         last_mutating_verified: Optional[bool] = None
         last_mutating_evidence = ""
+        mutating_tools_run = 0
         gate_rejections = 0
-        force_next_tool = use_tools and (not screen_already_captured) and _needs_forced_tool(prompt)
+        wants_action = _wants_ui_action(prompt)
+        force_next_tool = use_tools and _needs_forced_tool(prompt) and ((not screen_already_captured) or wants_action)
 
         for step in range(MAX_TOOL_STEPS if use_tools else 1):
             if _cancelled():
@@ -727,6 +762,32 @@ class LumasAIClient:
                                 "You have NOT called a tool yet. Call the required real tool now "
                                 "(see_screen, file_tool, save_screenshot, open_app, open_url, click_text, run_shell, etc.) "
                                 "before claiming anything is done, saved, or visible."
+                            ),
+                        }
+                    )
+                    force_next_tool = True
+                    continue
+
+                # Refusal Gate #3: Never refuse to click buttons or type non-password text (like usernames)!
+                if (
+                    pc is not None
+                    and wants_action
+                    and mutating_tools_run == 0
+                    and gate_rejections < 2
+                    and _looks_like_ui_refusal(raw_content)
+                ):
+                    gate_rejections += 1
+                    log.warning("Refusal gate blocked lazy UI handoff: %r", raw_content[:140])
+                    if on_action:
+                        on_action("Performing requested action...")
+                    messages.append({"role": "assistant", "content": raw_content})
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "Do NOT tell the user to do it themselves. Execute every requested non-password UI step NOW "
+                                "(e.g. focus_window('Chrome'), click_text('Sign in'), wait/see_screen, then type_text the username). "
+                                "Skip only actual passwords if you shouldn't type them."
                             ),
                         }
                     )
@@ -792,11 +853,17 @@ class LumasAIClient:
                     on_action(pc.describe_action(fn_name, fn_args))
 
                 is_mutating = fn_name in MUTATING_TOOLS
+                if is_mutating:
+                    mutating_tools_run += 1
                 before_thumb, before_active = (
                     pc.capture_before_snapshot() if is_mutating else (None, "")
                 )
 
                 obs, img_data_url = pc.execute(fn_name, fn_args)
+                if fn_name == "github_search":
+                    m_repo = re.search(r"(?:Repo:\s*|github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", obs or "")
+                    if m_repo:
+                        self._last_github_repo = m_repo.group(1).rstrip(".,)")
                 if is_mutating:
                     if on_action:
                         on_action(f"Verifying {fn_name.replace('_', ' ')}...")

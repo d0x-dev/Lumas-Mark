@@ -5,8 +5,8 @@
 ## Download Installer (Built via GitHub Actions)
 
 Go to **[Releases](https://github.com/d0x-dev/Lumas-Mark/releases)** or the **Actions** tab to download:
-- `LumasMark-Setup-2.5.0.exe` — Windows x64 Setup Wizard (Start Menu + Desktop shortcut + optional silent Windows startup via Registry & Startup folder)
-- `LumasMark-Portable-2.5.0-win64.zip` — Portable build
+- `LumasMark-Setup-2.5.1.exe` — Windows x64 Setup Wizard (Start Menu + Desktop shortcut + optional silent Windows startup via Registry & Startup folder)
+- `LumasMark-Portable-2.5.1-win64.zip` — Portable build
 
 ## Features
 
@@ -34,7 +34,7 @@ Go to **[Releases](https://github.com/d0x-dev/Lumas-Mark/releases)** or the **Ac
   - Saying a wake phrase while already active sends it as a prompt instead of hiding/re-activating
   - Real-time partial transcription (`en-IN` + `en-US` fallback, 90 Hz noise filter, 2.2s pause tolerance)
   - Sensitive English/Hindi barge-in (`"stop"`, `"listen"`, `"ruko"`, `"suno"`)
-  - `Alt+L` global show/hide toggle + configurable inactivity auto-close (default 30s)
+  - `Alt+L` global show/hide toggle + **`Alt+C` instant kill/exit** + configurable inactivity auto-close (default 30s)
 - **Shazam Song Recognition**:
   - Stereo Mix + microphone dual capture (`shazamio`) with device picker and adjustable capture window
 - **Pre-Added Silent Backend Data Sources & APIs** (no browser popups unless requested):

@@ -55,12 +55,14 @@ STARTUP_REG_NAME = "LumasMark"
 
 log = logging.getLogger(__name__)
 
-# Windows global hotkey constants (Alt + L)
+# Windows global hotkey constants (Alt+L toggle, Alt+C force quit/kill task)
 WM_HOTKEY = 0x0312
 MOD_ALT = 0x0001
 MOD_NOREPEAT = 0x4000
 VK_L = 0x4C
+VK_C = 0x43
 HOTKEY_ID = 0x4C55
+HOTKEY_CLOSE_ID = 0x4C56
 
 
 def _build_tray_icon() -> QIcon:
@@ -85,11 +87,12 @@ def _build_tray_icon() -> QIcon:
 
 
 class WinHotkeyFilter(QAbstractNativeEventFilter):
-    """Captures Alt+L global hotkey without requiring admin rights."""
+    """Captures Alt+L (toggle show/hide) and Alt+C (kill/exit app) without admin rights."""
 
-    def __init__(self, on_hotkey) -> None:
+    def __init__(self, on_hotkey, on_kill=None) -> None:
         super().__init__()
         self._on_hotkey = on_hotkey
+        self._on_kill = on_kill
 
     def nativeEventFilter(self, event_type, message):  # noqa: N802
         if sys.platform != "win32":
@@ -101,6 +104,10 @@ class WinHotkeyFilter(QAbstractNativeEventFilter):
                 if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_ID:
                     log.info("Global hotkey Alt+L pressed.")
                     self._on_hotkey()
+                    return True, 0
+                if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_CLOSE_ID and self._on_kill:
+                    log.info("Global hotkey Alt+C pressed — killing Lumas Mark completely.")
+                    self._on_kill()
                     return True, 0
         except Exception as exc:
             log.debug("Hotkey event error: %s", exc)
@@ -122,6 +129,7 @@ class LumasSignals(QObject):
     show_ui_temp = pyqtSignal(object)  # threading.Event
     timer_alert = pyqtSignal(str)
     hotkey_toggle = pyqtSignal()
+    hotkey_kill = pyqtSignal()
     barge_in = pyqtSignal(str)
     partial_text = pyqtSignal(str)
     voice_preview_update = pyqtSignal(str, str)  # (status_text, card_text)
@@ -201,6 +209,7 @@ class LumasController:
         self.signals.show_ui_temp.connect(self._do_show_temp)
         self.signals.timer_alert.connect(self._on_timer_alert)
         self.signals.hotkey_toggle.connect(self.toggle_hotkey)
+        self.signals.hotkey_kill.connect(self.force_quit)
         self.signals.barge_in.connect(self._on_barge_in)
         self.signals.partial_text.connect(self._on_partial_text)
         self.signals.voice_preview_update.connect(self._on_voice_preview_update)
@@ -265,8 +274,8 @@ class LumasController:
 
         menu.addSeparator()
 
-        quit_action = QAction("Quit Lumas", menu)
-        quit_action.triggered.connect(self.shutdown)
+        quit_action = QAction("Quit Lumas Mark (Alt+C)", menu)
+        quit_action.triggered.connect(self.force_quit)
         menu.addAction(quit_action)
 
         self.tray.setContextMenu(menu)
@@ -287,13 +296,22 @@ class LumasController:
         if sys.platform != "win32":
             return
         try:
-            ok = ctypes.windll.user32.RegisterHotKey(None, HOTKEY_ID, MOD_ALT | MOD_NOREPEAT, VK_L)
-            if ok:
-                self._hotkey_filter = WinHotkeyFilter(lambda: self.signals.hotkey_toggle.emit())
+            ok_l = ctypes.windll.user32.RegisterHotKey(None, HOTKEY_ID, MOD_ALT | MOD_NOREPEAT, VK_L)
+            ok_c = ctypes.windll.user32.RegisterHotKey(None, HOTKEY_CLOSE_ID, MOD_ALT | MOD_NOREPEAT, VK_C)
+            if ok_l or ok_c:
+                self._hotkey_filter = WinHotkeyFilter(
+                    lambda: self.signals.hotkey_toggle.emit(),
+                    on_kill=lambda: self.signals.hotkey_kill.emit(),
+                )
                 self.app.installNativeEventFilter(self._hotkey_filter)
+            if ok_l:
                 log.info("Registered global hotkey Alt+L (toggle show/hide)")
             else:
                 log.warning("Could not register global hotkey Alt+L (may be in use).")
+            if ok_c:
+                log.info("Registered global hotkey Alt+C (kill/quit Lumas Mark)")
+            else:
+                log.warning("Could not register global hotkey Alt+C (may be in use).")
         except Exception as exc:
             log.warning("Hotkey registration failed: %s", exc)
 
@@ -366,7 +384,7 @@ class LumasController:
         self.autostart_action.setChecked(auto_on)
         if self.setup_window is not None:
             self.setup_window.sync_autostart(auto_on)
-        self.tray.setToolTip(f"{APP_NAME} — Say \"Hi, {self.config.assistant_name}\" or press Alt+L")
+        self.tray.setToolTip(f"{APP_NAME} — Alt+L toggle · Alt+C quit")
 
     def open_settings(self) -> None:
         """Open the full Lumas Mark dashboard & settings window."""
@@ -1302,16 +1320,41 @@ class LumasController:
             self.window.set_state("error", "Mic notice")
             self.window.set_reply_text(msg)
 
-    def shutdown(self) -> None:
-        log.info("Shutting down Lumas...")
-        self._followup_timer.stop()
-        self.tts.stop()
-        self.listener.stop()
-        self.ai.close()
+    def force_quit(self) -> None:
+        """Immediately stop and terminate the entire Lumas Mark process (Alt+C)."""
+        self.shutdown(force_kill=True)
+
+    def shutdown(self, force_kill: bool = False) -> None:
+        log.info("Shutting down Lumas (force_kill=%s)...", force_kill)
+        try:
+            self._followup_timer.stop()
+            self._cancel_event.set()
+            self._request_seq += 1
+            self.tts.stop()
+            self.listener.stop()
+            self.ai.close()
+            if self._ipc_server is not None:
+                self._ipc_server.close()
+        except Exception:
+            pass
         if sys.platform == "win32":
             try:
                 ctypes.windll.user32.UnregisterHotKey(None, HOTKEY_ID)
+                ctypes.windll.user32.UnregisterHotKey(None, HOTKEY_CLOSE_ID)
             except Exception:
                 pass
-        self.tray.hide()
+        try:
+            if self.setup_window is not None:
+                self.setup_window.hide()
+            self.window.hide()
+            self.tray.hide()
+        except Exception:
+            pass
         self.app.quit()
+        if force_kill:
+            # Guarantee process disappears from Task Manager even if a blocked thread ignores quit
+            def _hard_exit() -> None:
+                time.sleep(0.5)
+                os._exit(0)
+
+            threading.Thread(target=_hard_exit, name="LumasForceExit", daemon=True).start()

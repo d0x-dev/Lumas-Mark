@@ -2453,6 +2453,7 @@ class LumasMarkSetupWindow(QWidget):
         tl.addWidget(th)
         tips = QLabel(
             "• Press Alt+L anywhere in Windows to toggle the floating bubble open or hidden.\n"
+            "• Press Alt+C anywhere in Windows to completely close and kill Lumas Mark.\n"
             "• Say \"Hi Lumas\", \"Lumas\", \"Anyone here\", \"Are you listening\", \"What up Lumas\", or \"How are you doing Lumas\".\n"
             "• While speaking, say \"Stop\", \"Listen\", \"Ruko\", or \"Suno\" to interrupt immediately.\n"
             "• Say \"Look and listen this song\" or \"Shazam this\" to identify playing music.\n"
@@ -2557,7 +2558,7 @@ class LumasMarkSetupWindow(QWidget):
         cl.addWidget(_make_setting_row("Max Reply Box Height", "Long replies scroll smoothly inside this capped height.", self.gen_max_h))
         cl.addWidget(_make_divider())
 
-        cl.addWidget(_make_setting_row("Global Toggle Hotkey", "Press anytime to show or hide Lumas (no repeat spam).", _badge_label("Alt + L")))
+        cl.addWidget(_make_setting_row("Global Hotkeys", "Alt+L shows/hides the bubble. Alt+C completely closes and kills Lumas Mark.", _badge_label("Alt+L  ·  Alt+C")))
         lay.addWidget(card)
         lay.addStretch(1)
         return _wrap_scroll(inner)
@@ -3542,7 +3543,7 @@ class LumasMarkSetupWindow(QWidget):
         psl.addWidget(self.perm_autostart_sw)
         cl.addWidget(_make_setting_row("Run on Windows Startup", "Writes HKCU Run entry + Startup shortcut so Lumas Mark appears in Task Manager → Startup apps.", perm_st_ctrl))
         cl.addWidget(_make_divider())
-        cl.addWidget(_make_setting_row("Global Hotkey", "Alt+L show/hide toggle registered via Win32 RegisterHotKey.", _badge_label("Alt + L")))
+        cl.addWidget(_make_setting_row("Global Hotkeys", "Alt+L toggles show/hide. Alt+C completely kills the process via Win32 RegisterHotKey.", _badge_label("Alt+L  ·  Alt+C")))
         cl.addWidget(_make_divider())
 
         net_ctrl = QWidget()

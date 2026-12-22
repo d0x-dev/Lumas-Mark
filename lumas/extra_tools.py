@@ -612,14 +612,21 @@ def _strip_markdown_noise(md: str, limit: int = 1600) -> str:
     return text[:limit]
 
 
+_LAST_GITHUB_REPO: str = ""
+
+
 def _fetch_github_repo_detail(client: httpx.Client, full_name: str, include_readme: bool = True) -> str:
     """Fetch full metadata, latest release, and README preview for a single owner/repo."""
     import base64
+    global _LAST_GITHUB_REPO
 
     r = client.get(f"https://api.github.com/repos/{full_name}", headers=_gh_headers())
     if r.status_code != 200:
         return f"GitHub repo '{full_name}' returned HTTP {r.status_code}."
     d = r.json()
+    resolved = str(d.get("full_name") or full_name).strip()
+    if "/" in resolved:
+        _LAST_GITHUB_REPO = resolved
     topics = ", ".join((d.get("topics") or [])[:10])
     lic = (d.get("license") or {}).get("spdx_id") or "none"
     lines = [
@@ -662,7 +669,7 @@ def _fetch_github_repo_detail(client: httpx.Client, full_name: str, include_read
 
 
 def _github_query_variants(query: str) -> list[str]:
-    """Generate smart GitHub search queries including compact no-space STT fixes."""
+    """Generate smart GitHub search queries without mangling hyphenated usernames (like d0x-dev)."""
     clean = re.sub(r'["\'`]', " ", query)
     clean = re.sub(
         r"\b(?:github|gitlab|open[- ]source|repo|repository|check(?: it)? out|tell me(?: about)?|on|in|for|the|a|an)\b",
@@ -671,32 +678,41 @@ def _github_query_variants(query: str) -> list[str]:
         flags=re.IGNORECASE,
     )
     clean = re.sub(r"\s+", " ", clean).strip()
-    _, joined = _extract_core_tokens(query)
-
-    variants: list[str] = []
-    # Prefer joined compound name first when speech-to-text split a single repo name (e.g. "Air Beats" -> "AirBeats")
-    for j in joined[:2]:
-        if j not in variants:
-            variants.append(j)
-    if clean and clean.lower() not in {v.lower() for v in variants}:
-        variants.append(clean)
-    # Also try compact all-words-joined if 2-3 words
     words = clean.split()
-    if 2 <= len(words) <= 3:
-        squished = "".join(words)
-        if squished.lower() not in {v.lower() for v in variants}:
-            variants.append(squished)
-    # Also try first 2 non-generic words alone
-    core, _ = _extract_core_tokens(clean)
-    if core:
-        core_str = " ".join(core[:2])
-        if core_str.lower() not in {v.lower() for v in variants}:
-            variants.append(core_str)
+    variants: list[str] = []
+
+    def _add(v: str) -> None:
+        v = v.strip()
+        if v and v.lower() not in {x.lower() for x in variants}:
+            variants.append(v)
+
+    # 1. Exact clean query first ("AirBeats d0x-dev")
+    _add(clean)
+    # 2. If 2 words (like "AirBeats d0x-dev"), also try owner/repo slugs BOTH ways!
+    if len(words) == 2:
+        _add(f"{words[1]}/{words[0]}")
+        _add(f"{words[0]}/{words[1]}")
+        # Also search each distinctive word cleanly (handles "AirBeats d0x-dev" -> "AirBeats")
+        for w in words:
+            if len(w) >= 4 and "-" not in w:
+                _add(w)
+    # 3. Prefer joined compound name ONLY for non-hyphenated STT-split words (e.g. "Air Beats" -> "AirBeats")
+    if 2 <= len(words) <= 3 and not any("-" in w or any(ch.isdigit() for ch in w) for w in words):
+        _add("".join(words))
+    _, joined = _extract_core_tokens(query)
+    for j in joined[:2]:
+        if not any("-" in w for w in words):
+            _add(j)
+    # 4. First distinctive word alone as reliable safety net
+    for w in words:
+        if len(w) >= 4 and w.lower() not in _COMMON_SHORT_WORDS:
+            _add(w)
     return variants
 
 
 def github_search(query: str = "", repo: str = "", quiet_empty: bool = False) -> str:
     """Search GitHub repositories and fetch full metadata + README summary."""
+    global _LAST_GITHUB_REPO
     target_repo = (repo or "").strip()
     q = (query or "").strip()
 
@@ -717,16 +733,36 @@ def github_search(query: str = "", repo: str = "", quiet_empty: bool = False) ->
                 return f"GitHub lookup failed for '{target_repo}': {exc}"
 
         if not q:
+            if _LAST_GITHUB_REPO:
+                return "[GitHub repository]\n" + _fetch_github_repo_detail(client, _LAST_GITHUB_REPO, include_readme=True)
             return "Empty GitHub search query."
+
+        # Direct fast hit when follow-up mentions the last repo we just opened/fetched (e.g. 'AirBeats d0x-dev')
+        if _LAST_GITHUB_REPO:
+            owner_l, rname_l = _LAST_GITHUB_REPO.lower().split("/", 1)
+            q_low = q.lower()
+            if rname_l in q_low or (owner_l in q_low and any(k in q_low for k in ("detail", "issue", "fork", "star", "release", "info"))):
+                try:
+                    detail = _fetch_github_repo_detail(client, _LAST_GITHUB_REPO, include_readme=True)
+                    if not detail.startswith("GitHub repo '"):
+                        return "[GitHub repository]\n" + detail
+                except Exception:
+                    pass
 
         variants = _github_query_variants(q)
         seen_names: set[str] = set()
         candidates: list[dict[str, Any]] = []
         core_tokens, joined_tokens = _extract_core_tokens(q)
-        must_tokens = set(joined_tokens) | {t for t in core_tokens if t not in _COMMON_SHORT_WORDS}
+        raw_parts = [re.sub(r"[^a-z0-9-]", "", w.lower()) for w in q.split() if len(w) >= 3]
+        must_tokens = set(joined_tokens) | {t for t in core_tokens if t not in _COMMON_SHORT_WORDS} | set(raw_parts)
 
         for v in variants:
             try:
+                if "/" in v and " " not in v:
+                    detail = _fetch_github_repo_detail(client, v, include_readme=True)
+                    if detail.startswith("Repo: "):
+                        return "[GitHub repository]\n" + detail
+                    continue
                 r = client.get(
                     "https://api.github.com/search/repositories",
                     params={"q": v, "per_page": 6, "sort": "stars", "order": "desc"},
@@ -740,9 +776,7 @@ def github_search(query: str = "", repo: str = "", quiet_empty: bool = False) ->
                     if not fn or fn.lower() in seen_names:
                         continue
                     blob = f"{fn} {it.get('description') or ''} {' '.join(it.get('topics') or [])}".lower()
-                    # Relevance check: when we have a distinctive token (like 'airbeats'), skip junk
                     if must_tokens and not any(tok in blob for tok in must_tokens):
-                        # Still allow if query matched variant literally in repo name
                         repo_only = fn.split("/")[-1].lower()
                         if v.replace(" ", "").lower() not in repo_only:
                             continue

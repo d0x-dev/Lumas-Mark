@@ -13,7 +13,7 @@ on:
       version:
         description: "Release version tag (used when create_release is true)"
         type: string
-        default: "2.5.0"
+        default: "2.5.1"
 
 permissions:
   contents: write
@@ -22,7 +22,7 @@ jobs:
   build-windows:
     runs-on: windows-latest
     env:
-      APP_VERSION: ${{ inputs.version || '2.5.0' }}
+      APP_VERSION: ${{ inputs.version || '2.5.1' }}
 
     steps:
       - name: Checkout repository
@@ -63,10 +63,13 @@ jobs:
           from lumas.ai_client import (
               BASE_PERSONA,
               MUTATING_TOOLS,
+              _looks_like_ui_refusal,
               _looks_like_ungrounded_action_claim,
               _wants_live_screen,
+              _wants_ui_action,
               match_window_action,
           )
+          from lumas.extra_tools import _github_query_variants
           from lumas.pc_control import build_system_prompt
           from lumas.bubble_window import LumasBubbleWindow
           from lumas.setup_window import (
@@ -81,10 +84,14 @@ jobs:
           compact_st = format_live_status(cfg, compact=True)
           sys_p = build_system_prompt(BASE_PERSONA.format(model_info="Lumas Mark2", developer_name="Furqaan", user_name="Furqaan", reply_language="English"))
           assert len(compact_st) < 650, f"compact status too long: {len(compact_st)}"
-          assert len(sys_p) < 1800, f"system prompt bloated: {len(sys_p)}"
+          assert len(sys_p) < 2100, f"system prompt bloated: {len(sys_p)}"
           assert "file_tool" in MUTATING_TOOLS and "save_screenshot" in MUTATING_TOOLS
           assert _wants_live_screen("can you see the login screen?") is True
           assert _wants_live_screen("save screenshot to desktop") is False
+          assert _wants_ui_action("just click on sign in and write username as d0x-dev") is True
+          assert _looks_like_ui_refusal("I cannot enter your username or password for you. Click Sign in yourself.") is True
+          gv = _github_query_variants("AirBeats d0x-dev")
+          assert "AirBeats" in gv and "d0x-dev/AirBeats" in gv, f"Bad GitHub variants: {gv}"
           assert _looks_like_ungrounded_action_claim("I can't see any login screen") is True
           assert _looks_like_ungrounded_action_claim("Done! Saved to Desktop.") is True
           assert match_window_action("switch to a v a") is None
