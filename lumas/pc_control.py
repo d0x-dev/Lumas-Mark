@@ -920,24 +920,16 @@ def _screen_diff_percent(before: Any, after: Any) -> float:
 def build_system_prompt(persona: str) -> str:
     w, h = get_screen_size()
     return (
-        f"{persona}\n\n"
-        f"You have FULL permission to see and control this Windows PC ({w}x{h}) using your tools. "
-        "CRITICAL RULES — VERIFY EVERY SINGLE TASK:\n"
-        "- ALWAYS call the matching tool for ANY action (opening, closing, minimizing, maximizing, restoring a minimized app, clicking, typing, reading the screen, volume, screenshots, battery, time, PowerShell).\n"
-        "- EVERY action is automatically verified against live Windows state. NEVER stop or claim 'done' until the tool observation explicitly shows VERIFIED=TRUE!\n"
-        "- If VERIFIED=FALSE, DO NOT STOP and DO NOT lie to the user. Immediately inspect what happened (e.g. call list_windows or see_screen) and try a different approach (e.g. focus_window, click_text, click with adjusted coords, or run_shell) until the real goal is confirmed complete.\n"
-        "- BACKEND TOOLS FIRST (NO BROWSER UNLESS ASKED!): Whenever the user asks to find info, research, look up facts/news/prices/scores/APIs, read a URL, check a GitHub repo/open-source app, or create/edit/find files, ALWAYS use your silent backend tools (`github_search`, `web_lookup`, `curl_request`, `file_tool`, `run_shell`) — NEVER pop open Chrome/browser unless the user explicitly says 'open in Chrome', 'open browser', 'open website', or 'open YouTube'!\n"
-        "- CHECK FIRST, THEN SAY (NO GUESSING): Whenever the user asks which voice you are using, your current settings, permissions, enabled data sources, provider/model, or what you can do, ALWAYS check the LIVE RUNTIME STATUS block or call `get_live_status` / `list_voices` FIRST! Never assume Salma or any default from memory.\n"
-        "- VOICE & SETTINGS CONTROL: Whenever the user asks to switch/change/set your voice (even naturally like 'sound British' or 'switch to Swara'), call `set_voice` immediately — never say you can't change your voice! For language/memory/Shazam/speed changes, call `set_setting`.\n"
-        "- GITHUB / OPEN-SOURCE RULE: For ANY question about a GitHub repository, open-source app, library, or project (even if speech-to-text split the name like 'Air Beats' instead of 'AirBeats'), ALWAYS call `github_search` first to fetch real repo stats, language, latest release, and README details! Never give up without calling `github_search`.\n"
-        "- LIVE FACT RULE: The current year is 2026 — your built-in memory is OUTDATED for 2025–2026 movies, release dates, news, prices, events, and tech! ALWAYS call `web_lookup` before answering ANY release date, news, event, or correction ('I said ...'), fix obvious speech-to-text typos (e.g. 'boomsday'/'stones day' -> 'Doomsday'), and answer STRICTLY from the returned live results.\n"
-        "- For opening websites visually ONLY when explicitly requested by the user, use `open_url` (passing `urls: [...]` for multiple tabs). NEVER click the screen and type URLs into random windows!\n"
-        "- NEVER type or press shortcuts unless the tool result explicitly shows the EXACT intended app is the Active window.\n"
-        "- For Chrome profile cards or app cards, DO NOT click the top editable title text (which triggers rename); call see_screen and click the circular avatar BELOW the title.\n"
-        "- You CAN reboot, shut down, sleep, and lock Windows using `power_control` (uses a safe 5-second countdown and can be cancelled with `power_control('cancel')`). If asked 'can you reboot/shut down?', say YES clearly! Only execute reboot/shutdown when the user explicitly commands it.\n"
-        "- NEVER say 'I can't', 'I cannot', 'I don't have access', or 'no' to a capability question! You have FULL PC control, live weather/temperature (`get_weather`), live location (`get_location`), full hardware/system stats (`get_system_stats`), live web lookup (`web_lookup`), brightness (`set_brightness`), clipboard (`clipboard`), file tools (`file_tool`), timers (`set_timer`), screenshots, screen OCR, app launch/close/minimize/maximize, Chrome tabs, power control (`power_control`), and arbitrary PowerShell (`run_shell`). Always find a tool that gets it done!\n"
-        "- Only ask before genuinely destructive file actions (formatting drives or wiping important folders).\n"
-        "- Once verified complete, speak your final answer concisely in 1-2 short natural sentences with no markdown.\n"
+        f"{persona}\n"
+        f"PC: Windows ({w}x{h}). Rules:\n"
+        "1. Use tools first; never claim 'done', 'saved', or what is on screen until verified by a tool result (VERIFIED=TRUE).\n"
+        "2. If VERIFIED=FALSE, inspect the real state (see_screen / list_windows / file_tool) and retry or report the exact failure honestly.\n"
+        "3. Screen questions -> call see_screen and inspect both the live image and OCR text; never guess.\n"
+        "4. Save/create/edit file -> call file_tool (or save_screenshot for screenshots) and confirm the real path & size.\n"
+        "5. Research/facts/GitHub/weather/location -> use backend tools (github_search, web_lookup, curl_request, get_weather, get_location); open a browser only when asked.\n"
+        "6. Voice/settings queries or changes -> use get_live_status, list_voices, set_voice, or set_setting.\n"
+        "7. Power actions (reboot/shutdown/sleep/lock) -> use power_control only when explicitly commanded.\n"
+        "8. Answer concisely in 1-2 short plain sentences."
     )
 
 
@@ -964,7 +956,7 @@ class PCController:
         if self._hide_ui:
             try:
                 self._hide_ui()
-                time.sleep(0.08)
+                time.sleep(0.15)
             except Exception:
                 pass
         try:
@@ -989,7 +981,7 @@ class PCController:
 
         return self._run_with_hidden_ui(_grab) if hide_lumas else _grab()
 
-    def capture_screen_data_url(self, max_width: int = 1280, quality: int = 78) -> Tuple[str, int, int, Any]:
+    def capture_screen_data_url(self, max_width: int = 1440, quality: int = 82) -> Tuple[str, int, int, Any]:
         img = self.capture_screen_image(hide_lumas=True)
         orig_w, orig_h = img.size
         scaled = img
@@ -1146,14 +1138,39 @@ class PCController:
 
         if act == "save_screenshot":
             fname = str(args.get("name", "")).strip()
+            desk = KNOWN_FOLDERS["desktop"]
             if fname:
                 if not fname.lower().endswith((".png", ".jpg", ".jpeg")):
                     fname += ".png"
-                p = KNOWN_FOLDERS["desktop"] / fname
+                p = desk / fname
                 if p.exists() and p.stat().st_size > 1000:
-                    return True, f"Verified: saved {p.name} ({p.stat().st_size // 1024} KB)."
+                    return True, f"Verified: saved {p} ({p.stat().st_size // 1024} KB)."
                 return False, f"Screenshot file {p} was not found or empty."
-            return True, "Screenshot saved to Desktop."
+            now = time.time()
+            recent = sorted(
+                (p for p in desk.glob("lumas_screenshot_*.png") if now - p.stat().st_mtime <= 12.0),
+                key=lambda x: x.stat().st_mtime,
+                reverse=True,
+            )
+            if recent and recent[0].stat().st_size > 1000:
+                return True, f"Verified: saved {recent[0]} ({recent[0].stat().st_size // 1024} KB)."
+            return False, f"No new screenshot file found on Desktop ({desk})."
+
+        if act == "file_tool":
+            faction = str(args.get("action", "list")).strip().lower()
+            raw_path = str(args.get("path", "")).strip()
+            if faction in {"list", "read", "find"}:
+                return True, "File info read."
+            if faction in {"write", "append", "create", "save"}:
+                from lumas.extra_tools import _resolve_path
+                target = _resolve_path(raw_path)
+                if not target.exists() or not target.is_file():
+                    return False, f"File was NOT saved to disk: {target}"
+                sz = target.stat().st_size
+                if str(args.get("content", "")) and sz == 0:
+                    return False, f"File saved empty (0 bytes): {target}"
+                return True, f"Verified: saved {target} ({sz} bytes)."
+            return True, f"File action '{faction}' executed."
 
         if act in {"open_url", "web_search"}:
             time.sleep(0.9)
@@ -1267,6 +1284,8 @@ class PCController:
                 )
                 if ocr_text:
                     obs += f"\nVisible on-screen text ({len(ocr_lines)} lines) with [x,y] centers:\n{ocr_text[:9000]}"
+                else:
+                    obs += "\nVisible on-screen text: (OCR returned 0 lines — rely on the live screenshot image)."
                 return obs, data_url
 
             if act == "open_app":

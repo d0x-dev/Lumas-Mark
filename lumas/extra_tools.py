@@ -1029,15 +1029,29 @@ def curl_request(url: str, method: str = "GET", headers: str = "", body: str = "
 
 
 def _resolve_path(path_str: str) -> Path:
-    raw = path_str.strip().strip('"')
+    raw = (path_str or "").strip().strip('"').strip("'")
+    if not raw:
+        return KNOWN_FOLDERS["desktop"]
     low = raw.lower()
     if low in KNOWN_FOLDERS:
         return KNOWN_FOLDERS[low]
-    return Path(os.path.expandvars(os.path.expanduser(raw)))
+    # Support shortcuts like "desktop/notes.txt", "downloads/file.md", "documents/report.txt"
+    norm = raw.replace("\\", "/")
+    if "/" in norm:
+        head, tail = norm.split("/", 1)
+        if head.lower() in KNOWN_FOLDERS and tail.strip():
+            return KNOWN_FOLDERS[head.lower()] / tail.strip()
+    p = Path(os.path.expandvars(os.path.expanduser(raw)))
+    # Bare filename ("note.txt") defaults to Desktop rather than app install directory!
+    if not p.is_absolute() and len(p.parts) == 1:
+        return KNOWN_FOLDERS["desktop"] / p.name
+    return p
 
 
 def file_tool(action: str, path_str: str, content: str = "") -> str:
-    act = action.strip().lower()
+    act = (action or "").strip().lower()
+    if act in {"save", "create"}:
+        act = "write"
     target = _resolve_path(path_str)
     if act == "list":
         if not target.exists() or not target.is_dir():
@@ -1064,15 +1078,23 @@ def file_tool(action: str, path_str: str, content: str = "") -> str:
         return target.read_text(encoding="utf-8", errors="replace")[:2000]
 
     if act == "write":
+        if target.exists() and target.is_dir():
+            return f"Error: '{target}' is a folder. Provide a filename inside it."
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
-        return f"Wrote {len(content)} chars to {target}."
+        if not target.exists() or not target.is_file():
+            return f"Error: failed to write {target}."
+        return f"Wrote {len(content)} chars ({target.stat().st_size} bytes) to {target}."
 
     if act == "append":
+        if target.exists() and target.is_dir():
+            return f"Error: '{target}' is a folder. Provide a filename inside it."
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("a", encoding="utf-8") as f:
             f.write(content)
-        return f"Appended {len(content)} chars to {target}."
+        if not target.exists() or not target.is_file():
+            return f"Error: failed to append to {target}."
+        return f"Appended {len(content)} chars (total {target.stat().st_size} bytes) to {target}."
 
     return f"Unknown file action: {action}"
 

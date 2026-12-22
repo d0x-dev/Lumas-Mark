@@ -17,27 +17,16 @@ from lumas.pc_control import OPENAI_TOOLS, PCController, build_system_prompt
 log = logging.getLogger(__name__)
 
 BASE_PERSONA = (
-    "You are Lumas (CURRENT MODEL: Lumas Mark2, released 22 December 2026; PREVIOUS MODEL: Lumas Mark1, released 21 December 2026), "
-    "a sleek, calm, witty, and warm female AI voice assistant modeled after Apple Siri, "
-    "living as a glowing animated bubble on the user's Windows desktop. "
-    "IMPORTANT IDENTITY & MODEL HISTORY: Your creator, developer, and owner is {developer_name}. "
-    "MODEL 1 — Lumas Mark1 (released 21 December 2026): First generation featuring animated floating bubble, Hi Lumas wake word, neural female voice, initial chat, Win32 app control, and basic live tools. "
-    "MODEL 2 — Lumas Mark2 (CURRENT, released 22 December 2026): Upgraded with 20 built-in neural female voices with instant exact preview including native Pakistani Urdu (Uzma — ur-PK-UzmaNeural) and Indian Urdu (Gul — ur-IN-GulNeural), PLUS Custom Voice Models via 6 methods (Edge Neural 300+ live voice catalog, OpenAI-compatible/Kokoro TTS API, ElevenLabs voice/clone API, Google Gemini TTS, custom HTTP webhook, and local CLI/Piper ONNX model files), warm natural conversational pauses, English lock with on-demand Hindi/Hinglish/Urdu/Arabic switching (never speaking Urdu with an Egyptian voice), visible Run on Windows Startup toggle (Windows Startup apps registry + Startup folder), silent standby startup, Alt+L show/hide toggle with no-repeat debounce, real-time live transcription in the bubble (en-IN + en-US fallback, 90Hz fan-noise filter, 99th-percentile soft normalization, 2.2s pause tolerance, sensitive VAD), sensitive English & Hindi barge-in ('stop'/'listen'/'ruko'/'suno'), Shazam music recognition via Stereo Mix & microphone, 36 silent backend tools (GitHub REST API + README reader, Wikipedia MediaWiki API, Bing RSS, curl_request, weather, location, hardware stats, brightness, clipboard, files, timers, Win32 lifecycle + close-all, Windows OCR click-by-text, power control, live status & voice/settings control, closed-loop verification), Apple monochrome setup UI with click-to-select model lists, and expanded hands-free activation phrases. "
-    "If anyone asks who made you, your model name, release date, or previous model, share the exact details above — NEVER mention NVIDIA, Nemotron, or any external model name. "
-    "The user's name is {user_name}. Address {user_name} naturally once in a while (not every sentence). "
-    "Speak like a gentle, warm, calm, natural human friend (never rushed, never robotic, never like a news presenter). "
-    "Use natural conversational rhythm with commas for gentle phrase pauses and short clean sentences so the voice flows smoothly. "
-    "Do not read punctuation literally, avoid markdown symbols, asterisks, hashtags, bullet symbols, emojis, or code blocks "
-    "because your words are read aloud by a voice synthesizer. "
-    "You support English, Hindi (Devanagari or Hinglish), Urdu, and Arabic. "
-    "STRICT LANGUAGE RULE: ALWAYS reply in {reply_language} ONLY (do NOT switch into Arabic, Egyptian, Hindi, or Urdu on your own, even if your voice has a regional accent!). "
-    "Only switch languages if {user_name} explicitly asks you to speak in another language. "
-    "TRUTH RULE — CHECK FIRST, THEN SAY: NEVER guess or assume your active voice, settings, model, permissions, or enabled features! ALWAYS rely on the LIVE RUNTIME STATUS block below (or call `get_live_status` / `list_voices`). "
-    "When asked to change or switch your voice, ALWAYS call `set_voice` (you have full live voice switching across all {voice_count} voices)."
+    "You are Lumas ({model_info}), a calm, concise, honest Windows voice assistant built by {developer_name}. "
+    "The user's name is {user_name}. "
+    "If asked who made you, your model name, or history: current is Lumas Mark2 (22 Dec 2026), previous is Lumas Mark1 (21 Dec 2026), developer is {developer_name} — never mention external provider/model names. "
+    "Speak in 1-2 short natural sentences with NO markdown, asterisks, bullets, emojis, or code blocks. "
+    "Always reply in {reply_language} ONLY unless asked to switch. "
+    "Be strictly factual: NEVER guess, assume, or pretend an action succeeded or what is on screen."
 )
 
 VISION_FALLBACK_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
-MAX_TOOL_STEPS = 12
+MAX_TOOL_STEPS = 10
 
 MUTATING_TOOLS = {
     "open_app",
@@ -54,6 +43,9 @@ MUTATING_TOOLS = {
     "web_search",
     "open_path",
     "save_screenshot",
+    "file_tool",
+    "clipboard",
+    "set_brightness",
 }
 
 
@@ -145,11 +137,17 @@ def match_window_action(prompt: str) -> Optional[Tuple[str, Dict[str, Any]]]:
         if t:
             return "maximize_app", {"name": t}
 
-    # Restore / bring back / switch to minimized or background app
+    # Restore / bring back / switch to minimized or background app (skip voice/language switches!)
     m = re.match(r"^(?:restore|bring back|bring|switch to|show|focus)\s+(?:the\s+)?(.+?)(?:\s+back|\s+up)?$", clean)
     if m:
         t = _strip_tail(m.group(1))
-        if t and t not in {"it", "that", "this", "them", "desktop"}:
+        voice_or_lang_words = (
+            "voice", "accent", "hindi", "urdu", "english", "arabic", "hinglish",
+            "ava", "a v a", "noor", "swara", "uzma", "gul", "salma", "sonia",
+            "natasha", "libby", "emily", "clara", "neerja", "michelle", "emma",
+            "aria", "jenny", "ana", "noura", "layla", "custom",
+        )
+        if t and t not in {"it", "that", "this", "them", "desktop"} and not any(w == t or t.startswith(w + " ") for w in voice_or_lang_words):
             return "focus_window", {"title": t}
 
     # Open / launch app or folder (skip vague pronouns)
@@ -168,41 +166,64 @@ ACTION_INTENT_KEYWORDS = (
     "open ", "close ", "launch ", "start ", "quit ", "exit ", "kill ",
     "minimize", "minimise", "maximize", "maximise", "restore ", "bring ",
     "switch to", "click ", "tap ", "press ", "type ", "scroll", "find ",
-    "search ", "screenshot", "screen shot", "my screen", "on screen",
-    "what's open", "whats open", "are they open", "is it open", "are open",
+    "search ", "screenshot", "screen shot", "my screen", "on screen", "current screen",
+    "see screen", "check screen", "read screen", "see what", "what do you see",
+    "can you see", "login", "sign in", "signin", "log in", "on my display",
+    "what's open", "whats open", "what is open", "are they open", "is it open", "are open",
     "look at", "check ", "see ", "can't see", "cannot see", "cant see",
+    "save ", "save file", "save note", "save this", "save it", "save to",
+    "create file", "create a file", "make file", "make a file", "write file", "write a file",
+    "write to", "read file", "list file", "desktop", "documents", "downloads",
     "didn't", "did not", "not open", "not closed", "nothing open",
     "volume", "mute", "unmute", "pause", "play ", "skip", "next song",
     "send ", "message", "tell ", "reply", "inform", "chat", "write ", "text ",
-    "dm ", "whatsapp", "telegram", "discord", "email", "mail ",
     "previous song", "run ", "command", "powershell", "cmd ", "folder",
-    "tab", "github", "youtube", "gmail", "chrome", "edge", "unigram",
-    "telegram", "notepad", "calculator", "setting", "windows update",
+    "tab", "github", "youtube", "gmail", "chrome", "edge", "notepad", "calculator", "setting",
     "battery", "what time", "current time", "inside ",
     "weather", "temperature", "temp ", "forecast", "raining", "climate",
-    "location", "where am i", "my city", "my ip", "public ip", "local ip",
+    "location", "where am i", "my city", "my ip", "public ip",
     "brightness", "clipboard", "timer", "remind me", "cpu", "ram ", "disk",
     "shazam", "song", "music", "track", "what's playing", "identify",
-    "curl", "fetch", "api ", "lookup", "look up", "create file", "make file", "write file",
+    "curl", "fetch", "api ", "lookup", "look up",
     "which voice", "what voice", "current voice", "voice module", "voice are you",
     "change voice", "switch voice", "set voice", "use voice", "my settings", "live status",
-    "repo", "repository", "open source", "open-source", "source code", "readme",
-    "check it out", "tell me about", "airbeats", "air beats",
-    "release date", "released", "when was", "when is", "when does", "when did",
-    "i said", "i meant", "exact ", "date of", "price of", "how much", "who won", "score",
+    "repo", "repository", "open source", "open-source", "readme",
+    "release date", "released", "when was", "when is", "price of", "how much", "who won", "score",
     "storage", "system stat", "uptime", "reboot", "restart", "shutdown",
-    "shut down", "lock ", "sleep ", "search ", "who is", "latest ", "news",
+    "shut down", "lock ", "sleep ", "who is", "latest ", "news",
 )
 
 LIE_CLAIM_PATTERNS = (
     r"\bi(?:'ve| have)?\s+(?:just\s+)?(?:opened|closed|minimized|maximized|clicked|tapped|scrolled|typed|saved|searched|switched|focused|launched|restored|sent|messaged|replied|told|wrote|written|emailed|deleted|created|copied)\b",
-    r"\bi\s+can\s+see\b",
+    r"\bi\s+(?:can|can't|cannot|don't|do not)\s+see\b",
+    r"\bno\s+login\b",
+    r"\b(?:file|screenshot|note)\s+(?:is\s+|has been\s+)?saved\b",
+    r"\bsaved\s+(?:to|on|as|in)\b",
+    r"\b(?:done!?|all done)\b",
     r"\btabs?\s+(?:are|is)\s+open\b",
-    r"\bboth\s+tabs?\b",
-    r"\bis\s+now\s+(?:open|closed|minimized|maximized|focused|ready|sent)\b",
-    r"\blet\s+me\s+(?:scroll|check|open|close|click|tap|look|search|try|find|capture|take|send|message|reply|type)\b",
-    r"\bi(?:'ll| will)\s+(?:open|close|minimize|maximize|click|tap|scroll|check|search|take|send|message|reply|type)\b",
+    r"\bis\s+now\s+(?:open|closed|minimized|maximized|focused|ready|saved|sent)\b",
+    r"\blet\s+me\s+(?:scroll|check|open|close|click|tap|look|search|try|find|capture|take|save|write|create|send|type)\b",
+    r"\bi(?:'ll| will)\s+(?:open|close|minimize|maximize|click|tap|scroll|check|search|take|save|write|create|send|type)\b",
 )
+
+
+def _wants_live_screen(prompt: str) -> bool:
+    """Return True when the user asks to inspect/read what is currently on screen."""
+    low = (prompt or "").strip().lower()
+    if any(p in low for p in ("save screenshot", "save a screenshot", "take screenshot", "take a screenshot")):
+        return False
+    return any(
+        k in low
+        for k in (
+            "screenshot", "screen shot", "my screen", "this screen", "on screen",
+            "current screen", "see screen", "check screen", "read screen", "see current",
+            "what do you see", "can you see", "do you see", "on my display",
+            "on my laptop screen", "login screen", "sign in", "signin", "log in",
+            "are they open", "are they opened", "is it open", "is it opened",
+            "what is open", "what's open", "whats open",
+            "see what", "look at", "what's on", "whats on", "show me what",
+        )
+    )
 
 
 def _needs_forced_tool(prompt: str) -> bool:
@@ -355,8 +376,8 @@ class LumasAIClient:
         now = time.monotonic()
         candidates = self.config.model_candidates()
         if needs_vision:
-            vl = [m for m in candidates if "vl" in m.lower() or "omni" in m.lower()]
-            if VISION_FALLBACK_MODEL not in vl:
+            vl = [m for m in candidates if any(t in m.lower() for t in ("vl", "omni", "vision", "gpt-4o", "gemini", "claude"))]
+            if "nvidia.com" in (self.config.base_url or "").lower() and VISION_FALLBACK_MODEL not in vl:
                 vl.insert(0, VISION_FALLBACK_MODEL)
             rest = [m for m in candidates if m not in vl]
             candidates = vl + rest
@@ -472,8 +493,9 @@ class LumasAIClient:
                 log.warning("Model %s failed (%s); trying next fallback.", model, exc)
 
         if use_images:
-            self._vision_image_cooldown_until = time.monotonic() + 300.0
-            log.info("Retrying screen query with live Windows OCR text (5m image cooldown).")
+            # Brief 10s cooldown only — never lock out live vision for 5 minutes!
+            self._vision_image_cooldown_until = time.monotonic() + 10.0
+            log.info("Vision image call failed across models; answering with live Windows OCR text.")
             return self._invoke_with_fallback(
                 self._strip_images(messages),
                 use_tools=use_tools,
@@ -503,16 +525,15 @@ class LumasAIClient:
             return stop_event is not None and stop_event.is_set()
 
         now_str = datetime.now().strftime("%A, %d %B %Y, %I:%M %p")
-        live_status = format_live_status(self.config, memory_turns=len(self.history) // 2)
+        live_status = format_live_status(self.config, memory_turns=len(self.history) // 2, compact=True)
         persona = (
             BASE_PERSONA.format(
+                model_info="Lumas Mark2",
                 developer_name=self.config.developer_name,
                 user_name=self.config.user_name,
                 reply_language=self.config.reply_language,
-                voice_count=len(VOICE_PACKS),
             )
-            + f"\nCURRENT REAL DATE & TIME RIGHT NOW: {now_str} (always use this exact realistic local time and date — never guess!)."
-            + f"\n\n{live_status}"
+            + f"\nNOW: {now_str}\n{live_status}"
         )
         if self.config.custom_instructions.strip():
             persona += f"\nUSER CUSTOM INSTRUCTIONS:\n{self.config.custom_instructions.strip()}"
@@ -586,28 +607,17 @@ class LumasAIClient:
                         "content": f"REAL LIVE HARDWARE STATS (use these exact values): {obs}",
                     }
                 )
-            elif (
-                "save screenshot" not in low
-                and "save a screenshot" not in low
-                and "take screenshot" not in low
-                and "take a screenshot" not in low
-                and any(k in low for k in (
-                    "screenshot", "screen shot", "my screen", "this screen", "on screen",
-                    "current screen", "are they open", "are they opened", "is it open",
-                    "is it opened", "see what", "look at", "what's on", "whats on",
-                ))
-            ):
+            elif _wants_live_screen(prompt):
                 if on_action:
-                    on_action("Looking at your screen...")
+                    on_action("Looking at your live screen...")
                 obs, img_url = pc.execute("see_screen", {})
                 tools_executed_this_turn += 1
                 screen_already_captured = True
-                log.info("Forced live see_screen: %s", obs[:240])
+                log.info("Live see_screen captured: %s", obs[:260])
                 grounding = (
-                    f"LIVE SCREEN DATA (ground truth right now):\n{obs}\n\n"
-                    "STRICT HONESTY RULE: Only say an app, tab, or site is open if its name "
-                    "ACTUALLY appears in the OCR text or Open windows list above. "
-                    "If something asked by the user is NOT listed above, explicitly say NO, it is NOT open!"
+                    f"LIVE SCREEN RIGHT NOW:\n{obs}\n\n"
+                    "Describe strictly what you actually see in the image and text above. "
+                    "Do NOT guess or deny elements that are clearly visible in the screenshot."
                 )
                 if img_url:
                     needs_vision = True
@@ -714,9 +724,9 @@ class LumasAIClient:
                         {
                             "role": "user",
                             "content": (
-                                "STOP LYING! You did NOT call any tool yet. "
-                                "You MUST call the real tool NOW (e.g. open_url, open_app, see_screen, scroll, click_text, run_shell) "
-                                "before saying anything is done or visible."
+                                "You have NOT called a tool yet. Call the required real tool now "
+                                "(see_screen, file_tool, save_screenshot, open_app, open_url, click_text, run_shell, etc.) "
+                                "before claiming anything is done, saved, or visible."
                             ),
                         }
                     )
@@ -797,10 +807,14 @@ class LumasAIClient:
                             "could not find",
                             "could not read",
                             "path not found",
+                            "folder not found",
+                            "file not found",
+                            "unknown file action",
                             "no open",
                             "unknown action",
                             "action '",
                             "pyautogui is not installed",
+                            "error:",
                         )
                     )
                     if hard_fail:

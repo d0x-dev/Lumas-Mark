@@ -13,7 +13,7 @@ from typing import Any, Dict, List
 from dotenv import load_dotenv
 
 APP_NAME = "Lumas Mark"
-APP_VERSION = "2.4.1"
+APP_VERSION = "2.5.0"
 DEVELOPER_NAME = "Furqaan"
 MODEL_NAME = "Lumas Mark2"
 MODEL_RELEASE_DATE = "22 December 2026"
@@ -1206,16 +1206,28 @@ def resolve_voice_key_from_text(
     return None
 
 
-def format_live_status(config: LumasConfig, memory_turns: int = 0) -> str:
-    """Build exact live ground-truth snapshot of every active Lumas Mark setting."""
+def format_live_status(config: LumasConfig, memory_turns: int = 0, compact: bool = False) -> str:
+    """Build exact live ground-truth snapshot (compact for chat turns, full for get_live_status)."""
     vshort, vlabel, is_custom = get_voice_display(config, config.voice)
     vkey, _vinfo = get_voice_info_by_id(config.voice)
     prov = config.get_active_provider()
+    enabled_cv = [cv for cv in (config.custom_voices or []) if isinstance(cv, dict) and cv.get("enabled", True)]
+    if compact:
+        return (
+            f"STATUS: {APP_NAME} v{APP_VERSION} ({MODEL_NAME}, dev={DEVELOPER_NAME}) | "
+            f"User={config.user_name} | Voice={vshort} ({'custom' if is_custom else config.voice}) | "
+            f"ReplyLang={config.reply_language} | Model={prov.get('primary_model')} | "
+            f"Voices={len(VOICE_PACKS)}+{len(enabled_cv)} custom | "
+            f"Memory={'ON' if config.keep_memory else 'OFF'} | "
+            f"Shazam={'ON' if config.enable_song_recognition else 'OFF'} | "
+            f"PC={'ON' if config.enable_pc_control else 'OFF'}, OCR={'ON' if config.enable_screen_ocr else 'OFF'}, "
+            f"Shell={'ON' if config.enable_shell else 'OFF'}, Files={'ON' if config.enable_file_tools else 'OFF'}, "
+            f"Web={'ON' if config.enable_web_tools else 'OFF'}, Power={'ON' if config.enable_power_control else 'OFF'}"
+        )
     on_ds = [DEFAULT_DATA_SOURCES[k]["name"] for k, on in config.data_sources.items() if on and k in DEFAULT_DATA_SOURCES]
     off_ds = [DEFAULT_DATA_SOURCES[k]["name"] for k, on in config.data_sources.items() if not on and k in DEFAULT_DATA_SOURCES]
     custom_ds = [str(c.get("name", "Custom")) for c in (config.custom_data_sources or []) if isinstance(c, dict) and c.get("enabled", True)]
     builtin_names = [info["label"].split("—")[0].strip() for info in VOICE_PACKS.values()]
-    enabled_cv = [cv for cv in (config.custom_voices or []) if isinstance(cv, dict) and cv.get("enabled", True)]
     cv_names = [f"{cv.get('name', 'Custom')} ({custom_voice_method_badge(str(cv.get('method', '')))})" for cv in enabled_cv]
     all_voices = ", ".join(builtin_names)
     active_extra = ""
