@@ -13,7 +13,7 @@ from typing import Any, Dict, List
 from dotenv import load_dotenv
 
 APP_NAME = "Lumas Mark"
-APP_VERSION = "2.5.1"
+APP_VERSION = "2.6.0"
 DEVELOPER_NAME = "Furqaan"
 MODEL_NAME = "Lumas Mark2"
 MODEL_RELEASE_DATE = "22 December 2026"
@@ -1214,15 +1214,8 @@ def format_live_status(config: LumasConfig, memory_turns: int = 0, compact: bool
     enabled_cv = [cv for cv in (config.custom_voices or []) if isinstance(cv, dict) and cv.get("enabled", True)]
     if compact:
         return (
-            f"STATUS: {APP_NAME} v{APP_VERSION} ({MODEL_NAME}, dev={DEVELOPER_NAME}) | "
-            f"User={config.user_name} | Voice={vshort} ({'custom' if is_custom else config.voice}) | "
-            f"ReplyLang={config.reply_language} | Model={prov.get('primary_model')} | "
-            f"Voices={len(VOICE_PACKS)}+{len(enabled_cv)} custom | "
-            f"Memory={'ON' if config.keep_memory else 'OFF'} | "
-            f"Shazam={'ON' if config.enable_song_recognition else 'OFF'} | "
-            f"PC={'ON' if config.enable_pc_control else 'OFF'}, OCR={'ON' if config.enable_screen_ocr else 'OFF'}, "
-            f"Shell={'ON' if config.enable_shell else 'OFF'}, Files={'ON' if config.enable_file_tools else 'OFF'}, "
-            f"Web={'ON' if config.enable_web_tools else 'OFF'}, Power={'ON' if config.enable_power_control else 'OFF'}"
+            f"Now: {APP_NAME} v{APP_VERSION} ({MODEL_NAME}) | Voice: {vshort} | "
+            f"Lang: {config.reply_language} | Model: {prov.get('primary_model')}"
         )
     on_ds = [DEFAULT_DATA_SOURCES[k]["name"] for k, on in config.data_sources.items() if on and k in DEFAULT_DATA_SOURCES]
     off_ds = [DEFAULT_DATA_SOURCES[k]["name"] for k, on in config.data_sources.items() if not on and k in DEFAULT_DATA_SOURCES]

@@ -17,12 +17,9 @@ from lumas.pc_control import OPENAI_TOOLS, PCController, build_system_prompt
 log = logging.getLogger(__name__)
 
 BASE_PERSONA = (
-    "You are Lumas ({model_info}), a calm, concise, honest Windows voice assistant built by {developer_name}. "
-    "The user's name is {user_name}. "
-    "If asked who made you, your model name, or history: current is Lumas Mark2 (22 Dec 2026), previous is Lumas Mark1 (21 Dec 2026), developer is {developer_name} — never mention external provider/model names. "
-    "Speak in 1-2 short natural sentences with NO markdown, asterisks, bullets, emojis, or code blocks. "
-    "Always reply in {reply_language} ONLY unless asked to switch. "
-    "Be strictly factual: NEVER guess, assume, or pretend an action succeeded or what is on screen."
+    "You are Lumas ({model_info}, made by {developer_name}), a helpful Windows voice assistant for {user_name}. "
+    "Reply naturally in {reply_language} in plain text (no markdown or emojis). "
+    "Be honest: only report actions or screen details verified by tools."
 )
 
 VISION_FALLBACK_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
@@ -162,48 +159,39 @@ def match_window_action(prompt: str) -> Optional[Tuple[str, Dict[str, Any]]]:
     return None
 
 
-ACTION_INTENT_KEYWORDS = (
-    "open ", "close ", "launch ", "start ", "quit ", "exit ", "kill ",
-    "minimize", "minimise", "maximize", "maximise", "restore ", "bring ",
-    "switch to", "click ", "tap ", "press ", "type ", "scroll", "find ",
-    "search ", "screenshot", "screen shot", "my screen", "on screen", "current screen",
-    "see screen", "check screen", "read screen", "see what", "what do you see",
-    "can you see", "login", "sign in", "signin", "log in", "on my display",
-    "what's open", "whats open", "what is open", "are they open", "is it open", "are open",
-    "look at", "check ", "see ", "can't see", "cannot see", "cant see",
-    "save ", "save file", "save note", "save this", "save it", "save to",
-    "create file", "create a file", "make file", "make a file", "write file", "write a file",
-    "write to", "read file", "list file", "desktop", "documents", "downloads",
-    "didn't", "did not", "not open", "not closed", "nothing open",
-    "volume", "mute", "unmute", "pause", "play ", "skip", "next song",
-    "send ", "message", "tell ", "reply", "inform", "chat", "write ", "text ",
-    "previous song", "run ", "command", "powershell", "cmd ", "folder",
-    "tab", "github", "youtube", "gmail", "chrome", "edge", "notepad", "calculator", "setting",
-    "battery", "what time", "current time", "inside ",
-    "weather", "temperature", "temp ", "forecast", "raining", "climate",
-    "location", "where am i", "my city", "my ip", "public ip",
-    "brightness", "clipboard", "timer", "remind me", "cpu", "ram ", "disk",
-    "shazam", "song", "music", "track", "what's playing", "identify",
-    "curl", "fetch", "api ", "lookup", "look up",
-    "which voice", "what voice", "current voice", "voice module", "voice are you",
-    "change voice", "switch voice", "set voice", "use voice", "my settings", "live status",
-    "repo", "repository", "open source", "open-source", "readme",
-    "release date", "released", "when was", "when is", "price of", "how much", "who won", "score",
-    "storage", "system stat", "uptime", "reboot", "restart", "shutdown",
-    "shut down", "lock ", "sleep ", "who is", "latest ", "news",
+_EXPLICIT_DATA_PHRASES = (
+    "my screen", "this screen", "current screen", "on screen", "see screen",
+    "check screen", "read screen", "login screen", "what do you see", "can you see",
+    "what's on my screen", "whats on my screen", "on my display", "on my laptop screen",
+    "are they open", "is it open", "what is open", "what's open", "whats open",
+    "screenshot", "screen shot", "save screenshot", "take screenshot",
+    "save file", "save a file", "create file", "create a file", "make file", "make a file",
+    "write file", "write a file", "read file", "list files", "save note", "save this note",
+    "save to desktop", "save on desktop", "save to downloads", "save to documents",
+    "run command", "run powershell", "powershell",
+    "weather", "temperature", "forecast", "my location", "where am i", "my ip", "public ip",
+    "battery", "cpu usage", "ram usage", "disk space", "storage space", "system stats",
+    "github repo", "github repository", "open source repo", "open-source repo",
+    "which voice", "what voice", "current voice", "change voice", "switch voice", "set voice",
+    "my settings", "live status", "shazam", "what song", "identify song", "what's playing",
+    "curl ", "http://", "https://", "set timer", "remind me", "set brightness",
+)
+
+_IMPERATIVE_ACTION_RE = re.compile(
+    r"^(?:please\s+|just\s+|now\s+|can you(?:\s+please)?\s+|could you(?:\s+please)?\s+)?"
+    r"(?:open|close|quit|exit|kill|launch|minimize|minimise|maximize|maximise|restore|"
+    r"focus|switch to|click|tap|press|type|scroll|save|create|delete|reboot|restart|"
+    r"shutdown|shut down|lock|sleep|mute|unmute|pause|skip|volume|sign in|log in)\b"
 )
 
 LIE_CLAIM_PATTERNS = (
-    r"\bi(?:'ve| have)?\s+(?:just\s+)?(?:opened|closed|minimized|maximized|clicked|tapped|scrolled|typed|saved|searched|switched|focused|launched|restored|sent|messaged|replied|told|wrote|written|emailed|deleted|created|copied)\b",
+    r"\bi(?:'ve| have)?\s+(?:just\s+)?(?:opened|closed|minimized|maximized|clicked|tapped|scrolled|typed|saved|searched|switched|focused|launched|restored|deleted|created|copied)\b",
     r"\bi\s+(?:can|can't|cannot|don't|do not)\s+see\b",
     r"\bno\s+login\b",
     r"\b(?:file|screenshot|note)\s+(?:is\s+|has been\s+)?saved\b",
     r"\bsaved\s+(?:to|on|as|in)\b",
-    r"\b(?:done!?|all done)\b",
     r"\btabs?\s+(?:are|is)\s+open\b",
-    r"\bis\s+now\s+(?:open|closed|minimized|maximized|focused|ready|saved|sent)\b",
-    r"\blet\s+me\s+(?:scroll|check|open|close|click|tap|look|search|try|find|capture|take|save|write|create|send|type)\b",
-    r"\bi(?:'ll| will)\s+(?:open|close|minimize|maximize|click|tap|scroll|check|search|take|save|write|create|send|type)\b",
+    r"\bis\s+now\s+(?:open|closed|minimized|maximized|focused|saved)\b",
 )
 
 
@@ -257,10 +245,15 @@ def _wants_live_screen(prompt: str) -> bool:
 
 
 def _needs_forced_tool(prompt: str) -> bool:
-    low = f" {prompt.strip().lower()} "
-    if any(kw in low for kw in ACTION_INTENT_KEYWORDS):
+    """Only force tool_choice='required' for unambiguous PC/file/screen/live-data commands."""
+    raw = (prompt or "").strip().lower()
+    if not raw:
+        return False
+    if _IMPERATIVE_ACTION_RE.match(raw):
         return True
-    if re.search(r"\b\w+\.(?:com|org|net|io|ai|in|dev)\b", low):
+    if any(p in raw for p in _EXPLICIT_DATA_PHRASES):
+        return True
+    if re.search(r"\b[a-z0-9-]+\.(?:com|org|net|io|ai|in|dev)\b", raw):
         return True
     return False
 
@@ -441,7 +434,7 @@ class LumasAIClient:
         use_tools: bool = True,
         tool_choice: str = "auto",
         use_no_thinking: bool = True,
-        max_tokens: int = 420,
+        max_tokens: int = 750,
     ) -> Dict[str, Any]:
         headers = _build_auth_headers(self.config.api_key, self.config.custom_headers)
         payload: Dict[str, Any] = {
@@ -723,7 +716,8 @@ class LumasAIClient:
         mutating_tools_run = 0
         gate_rejections = 0
         wants_action = _wants_ui_action(prompt)
-        force_next_tool = use_tools and _needs_forced_tool(prompt) and ((not screen_already_captured) or wants_action)
+        needs_tool_cmd = _needs_forced_tool(prompt)
+        force_next_tool = use_tools and needs_tool_cmd and ((not screen_already_captured) or wants_action)
 
         for step in range(MAX_TOOL_STEPS if use_tools else 1):
             if _cancelled():
@@ -742,10 +736,13 @@ class LumasAIClient:
             if not tool_calls or pc is None:
                 raw_content = (msg.get("content") or "").strip()
                 raw_content = re.sub(r"<think>[\s\S]*?</think>", "", raw_content).strip()
+                if "<think>" in raw_content:
+                    raw_content = raw_content.split("<think>", 1)[0].strip()
 
-                # Lie-Detector Gate #1: Block ungrounded action claims when ZERO tools ran!
+                # Lie-Detector Gate #1: Only block ungrounded action claims when the user actually requested an action!
                 if (
                     pc is not None
+                    and needs_tool_cmd
                     and tools_executed_this_turn == 0
                     and gate_rejections < 2
                     and _looks_like_ungrounded_action_claim(raw_content)
@@ -819,7 +816,25 @@ class LumasAIClient:
                     force_next_tool = True
                     continue
 
-                reply = clean_for_speech(raw_content) or "Done!"
+                reply = clean_for_speech(raw_content)
+                if not reply:
+                    # Never emit a fake "Done!" when a model returned empty/thinking-only text!
+                    log.warning("Model %s returned empty content (choice=%s); retrying without tools.", used_model, choice_mode)
+                    try:
+                        retry_msg, used_model = self._invoke_with_fallback(
+                            self._strip_images(messages),
+                            use_tools=False,
+                            tool_choice="auto",
+                            needs_vision=False,
+                        )
+                        retry_raw = re.sub(r"<think>[\s\S]*?</think>", "", (retry_msg.get("content") or "")).strip()
+                        if "<think>" in retry_raw:
+                            retry_raw = retry_raw.split("<think>", 1)[0].strip()
+                        reply = clean_for_speech(retry_raw)
+                    except Exception as exc:
+                        log.warning("Empty-reply retry failed: %s", exc)
+                if not reply:
+                    reply = "Sorry, I got an empty response from the AI model just now. Could you say that again?"
                 if self.config.keep_memory:
                     self.history.append({"role": "user", "content": prompt})
                     self.history.append({"role": "assistant", "content": reply})
@@ -929,7 +944,7 @@ class LumasAIClient:
         if last_mutating_verified is False:
             final_reply = f"I kept trying, but I still couldn't verify it completed: {last_mutating_evidence}"
         else:
-            final_reply = "Verified done! Let me know if you need anything else."
+            final_reply = "I couldn't finish all steps in one turn. Try asking one step at a time."
         if self.config.keep_memory:
             self.history.append({"role": "user", "content": prompt})
             self.history.append({"role": "assistant", "content": final_reply})

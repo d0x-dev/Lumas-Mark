@@ -921,16 +921,8 @@ def build_system_prompt(persona: str) -> str:
     w, h = get_screen_size()
     return (
         f"{persona}\n"
-        f"PC: Windows ({w}x{h}). Rules:\n"
-        "1. Use tools first; never claim 'done', 'saved', or what is on screen until verified by a tool result (VERIFIED=TRUE).\n"
-        "2. If VERIFIED=FALSE, inspect the real state (see_screen / list_windows / file_tool) and retry or report the exact failure honestly.\n"
-        "3. Screen questions -> call see_screen and inspect both the live image and OCR text; never guess.\n"
-        "4. UI steps -> always complete every requested non-password step (focus_window, click_text e.g. 'Sign in', type_text username/search). Never refuse or tell the user to click it themselves; skip only actual passwords.\n"
-        "5. Save/create/edit file -> call file_tool (or save_screenshot for screenshots) and confirm the real path & size.\n"
-        "6. Research/facts/GitHub/weather/location -> use backend tools (github_search, web_lookup, curl_request, get_weather, get_location); for follow-ups on the last repo pass owner/repo directly. Open a browser only when asked.\n"
-        "7. Voice/settings queries or changes -> use get_live_status, list_voices, set_voice, or set_setting.\n"
-        "8. Power actions (reboot/shutdown/sleep/lock) -> use power_control only when explicitly commanded.\n"
-        "9. Answer concisely in 1-2 short plain sentences."
+        f"Screen: {w}x{h}. Use tools for PC actions, live screen checks, saving files, web/GitHub/weather info, and voice/settings. "
+        "Complete requested non-password UI steps (click/type usernames); skip actual passwords. Open a browser only when asked."
     )
 
 
