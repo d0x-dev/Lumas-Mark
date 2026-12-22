@@ -1,0 +1,103 @@
+name: Build Lumas Mark Setup EXE
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v*" ]
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Publish GitHub Release with Setup EXE & Portable ZIP"
+        type: boolean
+        default: true
+      version:
+        description: "Release version tag (used when create_release is true)"
+        type: string
+        default: "2.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    env:
+      APP_VERSION: ${{ inputs.version || '2.0.0' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python dependencies & PyInstaller
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Ensure icon assets exist & syntax check
+        shell: pwsh
+        run: |
+          python -m lumas.icon_gen
+          python -m py_compile main.py lumas\config.py lumas\ai_client.py lumas\extra_tools.py lumas\pc_control.py lumas\tts_engine.py lumas\voice_listener.py lumas\music_recognizer.py lumas\bubble_window.py lumas\setup_window.py lumas\assistant.py
+
+      - name: Build LumasMark.exe with PyInstaller
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean LumasMark.spec
+          if (-not (Test-Path "dist\LumasMark\LumasMark.exe")) {
+            throw "PyInstaller failed: dist\LumasMark\LumasMark.exe not found!"
+          }
+
+      - name: Verify Inno Setup compiler (install on runner only if missing)
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $env:Path += ";C:\Program Files (x86)\Inno Setup 6"
+          } elseif (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $env:Path += ";C:\Program Files (x86)\Inno Setup 6"
+          }
+          "ISCC_PATH=$(if (Get-Command iscc -ErrorAction SilentlyContinue) { (Get-Command iscc).Source } else { 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' })" >> $env:GITHUB_ENV
+
+      - name: Build LumasMark-Setup.exe with Inno Setup
+        shell: pwsh
+        run: |
+          & "$env:ISCC_PATH" /DMyAppVersion="$env:APP_VERSION" installer\LumasMark.iss
+          Get-ChildItem installer\output
+
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path installer\output | Out-Null
+          $zipPath = "installer\output\LumasMark-Portable-$env:APP_VERSION-win64.zip"
+          Compress-Archive -Path "dist\LumasMark\*" -DestinationPath $zipPath -Force
+          Get-ChildItem installer\output | Format-Table Name, Length
+
+      - name: Upload Setup EXE & Portable ZIP artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumasMark-Windows-${{ env.APP_VERSION }}
+          path: |
+            installer/output/LumasMark-Setup-*.exe
+            installer/output/LumasMark-Portable-*.zip
+          if-no-files-found: error
+
+      - name: Create GitHub Release (on tag push or workflow_dispatch)
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', env.APP_VERSION) }}
+          name: Lumas Mark v${{ env.APP_VERSION }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            installer/output/LumasMark-Setup-*.exe
+            installer/output/LumasMark-Portable-*.zip

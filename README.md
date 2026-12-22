@@ -1,0 +1,52 @@
+# Lumas Mark
+
+**Lumas Mark** (`Lumas Mark2`, released **22 December 2026**) is a local-first Windows AI voice assistant with a glowing floating orb bubble, plain solid-black scrollable caption box, Shazam music recognition, silent backend data APIs, multi-provider AI setup UI, and full PC control — built by **Furqaan**.
+
+## Download Installer (Built via GitHub Actions)
+
+Go to **[Releases](https://github.com/d0x-dev/Lumas-Mark/releases)** or the **Actions** tab to download:
+- `LumasMark-Setup-2.0.0.exe` — Windows x64 Setup Wizard (Start Menu + Desktop shortcut + optional silent Windows startup)
+- `LumasMark-Portable-2.0.0-win64.zip` — Portable build
+
+## Features
+
+- **First-Run Onboarding & Full Setup UI** (styled after `d0x-dev/Lumas`):
+  - Asks your name on first run (developer/creator stays **Furqaan**)
+  - Open **Lumas Mark** anytime to manage every setting from the grouped dark sidebar
+- **Multi-Provider AI & Live Model Listing**:
+  - Presets for NVIDIA Integrate, OpenAI, OpenRouter, Groq, Google Gemini, DeepSeek, Together AI, Mistral AI, Ollama (local), LM Studio (local), plus **Custom OpenAI-compatible Base URL & Headers**
+  - Live **List Available Models** (`GET {base_url}/models`) + **Test Connection**
+- **Natural Conversational Female Voice & Live Preview**:
+  - 16 Edge Neural female voices (`Salma`, `Noura`, `Layla`, `Noor`, `Noor Soft`, `Gul`, `Ava`, `Natasha`, `Michelle`, `Emma`, `Aria`, `Sonia`, `Neerja`, `Swara`, `Jenny`, `Ana`)
+  - Live in-app voice preview with rate, pitch, phrase/sentence pause controls, and auto Hindi/Urdu script routing
+- **Hands-Free Listening, Live Transcription & Barge-In**:
+  - 85+ built-in activation phrases (`"Hi Lumas"`, `"Lumas"`, `"Anyone here"`, `"Are you listening"`, `"What up Lumas"`, `"How are you doing Lumas"`, `"Wake up"`, time greetings) + custom wake words
+  - Saying a wake phrase while already active sends it as a prompt instead of hiding/re-activating
+  - Real-time partial transcription (`en-IN` + `en-US` fallback, 90 Hz noise filter, 2.2s pause tolerance)
+  - Sensitive English/Hindi barge-in (`"stop"`, `"listen"`, `"ruko"`, `"suno"`)
+  - `Alt+L` global show/hide toggle + configurable inactivity auto-close (default 30s)
+- **Shazam Song Recognition**:
+  - Stereo Mix + microphone dual capture (`shazamio`) with device picker and adjustable capture window
+- **Pre-Added Silent Backend Data Sources & APIs** (no browser popups unless requested):
+  - Wikipedia MediaWiki API, GitHub REST API (+ optional PAT & README reader), Bing RSS Search, DuckDuckGo Instant Answer, Open-Meteo Weather, IP Geolocation, plus **Custom API Endpoints**
+- **Permissions Center & Memory Controls**:
+  - Live microphone level meter, Windows Mic/Sound privacy deep-links, per-tool permission toggles (PC control, OCR, PowerShell, File Tools, Power Control, Web Tools), conversation memory toggle, and custom system instructions
+
+## Model History
+
+- **Lumas Mark2** *(Current — 22 December 2026)*: Multi-provider setup UI, Salma/Noor voice module, 16 voices with live preview, English lock, Shazam music recognition, GitHub REST API & README tool, filtered web lookup, live transcription, sensitive barge-in, 85+ wake phrases, plain solid-black auto-fit bubble card.
+- **Lumas Mark1** *(Previous — 21 December 2026)*: Animated floating bubble, `Hi Lumas` wake word, neural female voice, initial chat, Win32 app control, and basic live tools.
+
+## Run From Source (Dev)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\pip install -r requirements.txt
+.\.venv\Scripts\python main.py
+```
+
+Pass `--background` to start silently in standby without opening the settings dashboard.
+
+## Security
+
+Your API keys and user settings are stored locally (`%APPDATA%\LumasMark\settings.json` for installed builds, or local `.env` / `settings.json` in dev mode) and are gitignored. Never commit `.env` or API keys.
