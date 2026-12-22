@@ -391,27 +391,32 @@ class NeuralTTSEngine:
         mp3_bytes = b""
         last_err: Optional[str] = None
         for v in candidates:
-            if self._is_cancelled(seq):
-                return None, None
-            fut = self._async_loop.submit(self._synth_mp3_coro(chunk_text, v, rate, pitch, seq=seq))
-            self._track_future(fut)
-            try:
-                mp3_bytes = fut.result(timeout=15.0)
+            # Retry the exact requested voice once on transient Edge 1006 closes before any fallback
+            max_tries = 2 if v == chosen_voice else 1
+            for attempt in range(max_tries):
                 if self._is_cancelled(seq):
                     return None, None
-                if mp3_bytes:
-                    if v != chosen_voice:
-                        log.info("Voice fallback used: %s -> %s", chosen_voice, v)
-                    chosen_voice = v
-                    break
-                last_err = f"Voice '{v}' returned empty audio."
-            except concurrent.futures.CancelledError:
-                return None, None
-            except Exception as exc:
-                last_err = f"Voice '{v}' failed: {exc}"
-                log.warning("TTS voice %s failed for chunk (%s): %s", v, chunk_text[:30], exc)
-            finally:
-                self._untrack_future(fut)
+                fut = self._async_loop.submit(self._synth_mp3_coro(chunk_text, v, rate, pitch, seq=seq))
+                self._track_future(fut)
+                try:
+                    mp3_bytes = fut.result(timeout=15.0)
+                    if self._is_cancelled(seq):
+                        return None, None
+                    if mp3_bytes:
+                        if v != chosen_voice:
+                            log.info("Voice fallback used: %s -> %s", chosen_voice, v)
+                        chosen_voice = v
+                        break
+                    last_err = f"Voice '{v}' returned empty audio."
+                except concurrent.futures.CancelledError:
+                    return None, None
+                except Exception as exc:
+                    last_err = f"Voice '{v}' failed: {exc}"
+                    log.warning("TTS voice %s failed (try %d/%d) for (%s): %s", v, attempt + 1, max_tries, chunk_text[:30], exc)
+                finally:
+                    self._untrack_future(fut)
+            if mp3_bytes:
+                break
 
         if self._is_cancelled(seq) or not mp3_bytes:
             return None, last_err
