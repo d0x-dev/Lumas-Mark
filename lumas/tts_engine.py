@@ -123,15 +123,22 @@ def _split_into_chunks_with_pauses(
     raw_sentences = [p.strip() for p in _SENTENCE_SPLIT_RE.split(cleaned) if p.strip()]
     result: List[Tuple[str, int]] = []
     for s_idx, sent in enumerate(raw_sentences):
-        if len(sent) > 95:
+        # Split the opening sentence aggressively so speech starts in <1s on long replies;
+        # keep later sentences slightly larger to reduce websocket handshakes and Edge 1006 throttling.
+        split_thresh = 62 if s_idx == 0 else 115
+        group_max = 72 if s_idx == 0 else 135
+        if len(sent) > split_thresh:
             phrases = [p.strip() for p in _PHRASE_SPLIT_RE.split(sent) if p.strip()]
             buf = ""
             grouped: List[str] = []
             for p in phrases:
-                if buf and len(buf) + len(p) + 1 > 105:
+                if buf and len(buf) + len(p) + 1 > group_max:
                     grouped.append(buf)
                     buf = p
-                elif buf and len(buf) >= 38 and len(p) >= 30:
+                elif buf and s_idx == 0 and len(buf) >= 24:
+                    grouped.append(buf)
+                    buf = p
+                elif buf and len(buf) >= 48 and len(p) >= 35:
                     grouped.append(buf)
                     buf = p
                 else:
@@ -670,6 +677,8 @@ class NeuralTTSEngine:
         auto_route: bool = True,
         reply_language: str = "",
         custom_voice: Optional[Dict[str, Any]] = None,
+        timeout_s: float = 7.0,
+        max_retries: int = 2,
     ) -> Tuple[Optional[np.ndarray], Optional[str]]:
         if self._is_cancelled(seq):
             return None, None
@@ -738,14 +747,14 @@ class NeuralTTSEngine:
         last_err: Optional[str] = None
         for v in candidates:
             # Retry the exact requested voice once on transient Edge 1006 closes before any fallback
-            max_tries = 2 if v == chosen_voice else 1
+            max_tries = max(1, int(max_retries)) if v == chosen_voice else 1
             for attempt in range(max_tries):
                 if self._is_cancelled(seq):
                     return None, None
                 fut = self._async_loop.submit(self._synth_mp3_coro(chunk_text, v, rate, pitch, seq=seq))
                 self._track_future(fut)
                 try:
-                    mp3_bytes = fut.result(timeout=15.0)
+                    mp3_bytes = fut.result(timeout=timeout_s)
                     if self._is_cancelled(seq):
                         return None, None
                     if mp3_bytes:
@@ -756,6 +765,10 @@ class NeuralTTSEngine:
                     last_err = f"Voice '{v}' returned empty audio."
                 except concurrent.futures.CancelledError:
                     return None, None
+                except concurrent.futures.TimeoutError:
+                    fut.cancel()
+                    last_err = f"Voice '{v}' timed out after {timeout_s:.0f}s."
+                    log.warning("TTS voice %s timed out (try %d/%d, %.0fs) for (%s)", v, attempt + 1, max_tries, timeout_s, chunk_text[:30])
                 except Exception as exc:
                     last_err = f"Voice '{v}' failed: {exc}"
                     log.warning("TTS voice %s failed (try %d/%d) for (%s): %s", v, attempt + 1, max_tries, chunk_text[:30], exc)
@@ -852,20 +865,36 @@ class NeuralTTSEngine:
             self._play_single_pcm_when_ready(pcm, seq, pause_ms)
             return
 
-        # Multi-chunk parallel synthesis on the single warm event loop
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, len(chunks))) as pool:
-            jobs = [
-                (
-                    pool.submit(
-                        self._fetch_chunk_pcm, c, voice, rate, pitch, seq,
-                        allow_fallback, auto_route, reply_language, custom_voice,
-                    ),
-                    pause_ms,
+        # Sliding-window prefetch (3 concurrent chunks): chunk 0 speaks the instant it arrives,
+        # never blocks exiting on stuck threads, and never crashes on TimeoutError.
+        window = 3
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=window)
+        pending: Dict[int, concurrent.futures.Future] = {}
+        total = len(chunks)
+        next_submit = 0
+
+        def _submit_up_to(limit_idx: int) -> None:
+            nonlocal next_submit
+            while next_submit < min(total, limit_idx) and not self._is_cancelled(seq):
+                c_txt, _pm = chunks[next_submit]
+                pending[next_submit] = pool.submit(
+                    self._fetch_chunk_pcm, c_txt, voice, rate, pitch, seq,
+                    allow_fallback, auto_route, reply_language, custom_voice, 7.0, 2,
                 )
-                for c, pause_ms in chunks
-            ]
-            # Wait briefly for first chunk before grabbing audio device
-            first_pcm, first_err = jobs[0][0].result(timeout=18.0)
+                next_submit += 1
+
+        try:
+            _submit_up_to(window)
+            first_pcm: Optional[np.ndarray] = None
+            first_err: Optional[str] = None
+            try:
+                first_pcm, first_err = pending.pop(0).result(timeout=15.0)
+            except concurrent.futures.CancelledError:
+                return
+            except Exception as exc:
+                first_pcm, first_err = None, f"TTS timeout: {exc}"
+                log.warning("First chunk timed out/failed: %s", first_err)
+
             if self._is_cancelled(seq):
                 return
             if first_pcm is None and first_err and not allow_fallback and on_error:
@@ -877,16 +906,23 @@ class NeuralTTSEngine:
                 self.is_speaking = True
                 first_sent = False
                 with sd.OutputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32") as stream:
-                    for idx, (fut, pause_ms) in enumerate(jobs):
+                    for idx, (_c_txt, pause_ms) in enumerate(chunks):
                         if self._is_cancelled(seq):
                             break
+                        _submit_up_to(idx + window)
                         if idx == 0:
                             pcm, err = first_pcm, first_err
                         else:
+                            fut = pending.pop(idx, None)
+                            if fut is None:
+                                continue
                             try:
-                                pcm, err = fut.result(timeout=18.0)
+                                pcm, err = fut.result(timeout=15.0)
+                            except concurrent.futures.CancelledError:
+                                break
                             except Exception as exc:
-                                pcm, err = None, str(exc)
+                                pcm, err = None, f"TTS timeout: {exc}"
+                                log.warning("Chunk %d skipped after timeout: %s", idx, exc)
                         if pcm is None or self._is_cancelled(seq):
                             if err and not allow_fallback and on_error:
                                 on_error(err)
@@ -906,6 +942,92 @@ class NeuralTTSEngine:
                 if not self._is_cancelled(seq):
                     self.is_speaking = False
                 self._play_lock.release()
+        finally:
+            # Never wait=True on stuck network sockets — cancel pending futures and return immediately!
+            for f in pending.values():
+                f.cancel()
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    def audition_voices(
+        self,
+        entries: List[Tuple[str, Dict[str, str], str]],
+        on_voice_start: Callable[[int, int, str, Dict[str, str]], None],
+        on_voice_skip: Optional[Callable[[int, int, str, Dict[str, str], str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> None:
+        """Fast gapless voice audition with 3-voice lookahead prefetch & strict per-voice skip timeout."""
+        if not entries:
+            return
+        seq = self._new_session()
+        total = len(entries)
+        window = 3
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=window)
+        pending: Dict[int, concurrent.futures.Future] = {}
+        next_submit = 0
+
+        def _cancelled() -> bool:
+            return self._is_cancelled(seq) or (cancel_event is not None and cancel_event.is_set())
+
+        def _prefetch_up_to(limit_idx: int) -> None:
+            nonlocal next_submit
+            while next_submit < min(total, limit_idx) and not _cancelled():
+                _k, info, sample = entries[next_submit]
+                spoken = _sanitize_for_natural_speech(sample)
+                pending[next_submit] = pool.submit(
+                    self._fetch_chunk_pcm,
+                    spoken,
+                    info["id"],
+                    info.get("rate", "+0%"),
+                    info.get("pitch", "+0Hz"),
+                    seq,
+                    False,   # allow_fallback=False -> ALWAYS exact voice
+                    False,   # auto_route=False
+                    "",
+                    None,
+                    6.0,     # tight 6s timeout so slow voices never stall the list
+                    1,       # single try in batch audition -> skip cleanly if Edge drops it
+                )
+                next_submit += 1
+
+        try:
+            _prefetch_up_to(window)
+            if not self._acquire_play_lock(seq):
+                return
+            try:
+                self.is_speaking = True
+                with sd.OutputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32") as stream:
+                    for idx, (key, info, _sample) in enumerate(entries):
+                        if _cancelled():
+                            break
+                        _prefetch_up_to(idx + 1 + window)
+                        on_voice_start(idx + 1, total, key, info)
+                        fut = pending.pop(idx, None)
+                        if fut is None:
+                            continue
+                        try:
+                            pcm, err = fut.result(timeout=7.0)
+                        except concurrent.futures.CancelledError:
+                            break
+                        except Exception as exc:
+                            pcm, err = None, f"Timed out ({exc or 'no response'})"
+                        if _cancelled():
+                            break
+                        if pcm is None or pcm.size == 0:
+                            log.warning("Audition skipped voice %d/%d (%s): %s", idx + 1, total, info.get("id"), err)
+                            if on_voice_skip:
+                                on_voice_skip(idx + 1, total, key, info, err or "Service busy")
+                            continue
+                        self._play_pcm_stream(stream, pcm, seq, SAMPLE_RATE)
+                        self._play_pause_silence(stream, 200, seq, SAMPLE_RATE)
+            finally:
+                self._emit_level(0.0)
+                if not self._is_cancelled(seq):
+                    self.is_speaking = False
+                self._play_lock.release()
+        finally:
+            for f in pending.values():
+                f.cancel()
+            pool.shutdown(wait=False, cancel_futures=True)
 
     def _acquire_play_lock(self, seq: int) -> bool:
         while not self._is_cancelled(seq):

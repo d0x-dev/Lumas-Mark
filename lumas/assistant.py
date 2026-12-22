@@ -679,6 +679,29 @@ class LumasController:
             self._speak_async(reply, return_to_listening=True)
             return True
 
+        # 1a-lang. Specific language voice query ("which voice do you have for Hindi/Urdu/Arabic/English?")
+        lang_voice_q = re.search(
+            r"\b(?:which|what)\s+voices?\b.*\b(?:for|in)\s+(hindi|hinglish|urdu|arabic|egyptian|english|british|australian|indian)\b",
+            low,
+        )
+        if lang_voice_q:
+            target_l = lang_voice_q.group(1)
+            lang_answers = {
+                "hindi": "For Hindi and Hinglish, I have Swara (hi-IN-SwaraNeural) plus Noor multilingual. Say 'use Swara' to switch!",
+                "hinglish": "For Hinglish and Hindi, Swara (hi-IN-SwaraNeural) works best. Say 'use Swara' to switch!",
+                "urdu": "For Urdu, I have native Pakistani Urdu voice Uzma (ur-PK-UzmaNeural) and Indian Urdu voice Gul (ur-IN-GulNeural). Say 'use Uzma' or 'use Gul'!",
+                "arabic": "For Arabic, I have Salma (Egyptian), Noura (Gulf Kuwaiti), and Layla (Levantine).",
+                "egyptian": "For Egyptian Arabic, I have Salma (ar-EG-SalmaNeural). Say 'use Salma' to switch!",
+                "english": "For English, I have Noor, Noor Soft, Ava, Natasha, Sonia, Libby, Emily, Clara, Neerja, Michelle, Emma, Aria, Jenny, and Ana.",
+                "british": "For British English, I have Sonia and Libby.",
+                "australian": "For Australian English, I have Natasha.",
+                "indian": "For Indian accents, I have Neerja (English), Swara (Hindi/Hinglish), and Gul (Urdu/English).",
+            }
+            reply = lang_answers[target_l]
+            self.window.set_reply_text(reply)
+            self._speak_async(reply, return_to_listening=True)
+            return True
+
         # 1. Live active-voice query ("which voice module you are", "what voice are you using", "current voice")
         if re.search(
             r"\b(?:which|what|whose)\s+(?:voice|accent)(?:\s+(?:module|pack|model|id))?\b|\bcurrent\s+voice\b|\bmy\s+voice\s+setting\b",
@@ -771,7 +794,7 @@ class LumasController:
         return False
 
     def preview_all_voices(self) -> None:
-        """Speak a short live sample of EVERY available female neural voice pack."""
+        """Fast gapless audition of all voices using 3-voice lookahead prefetch & skip-on-timeout."""
         self._followup_timer.stop()
         self._cancel_event.set()
         cancel_ev = threading.Event()
@@ -785,46 +808,62 @@ class LumasController:
         self.tts.stop()
         self.listener.pause(allow_barge_in=True, spoken_text="")
         self.window.show_active_bubble()
-        self.window.set_state("speaking", "Auditioning all voices... (say 'stop' anytime)")
+        self.window.set_state("speaking", "Auditioning voices... (say 'stop' anytime)")
 
         user_n = self.config.user_name
         items = list(VOICE_PACKS.items())
         names_summary = ", ".join(info["label"].split("—")[0].strip() for _, info in items)
 
-        def _worker() -> None:
-            for idx, (key, info) in enumerate(items, start=1):
-                if cancel_ev.is_set() or seq != self._request_seq:
-                    return
-                short_name = info["label"].split("—")[0].strip()
-                status = f"Voice {idx}/{len(items)}: {short_name}"
-                card = f"{idx}/{len(items)} — {info['label']}\nSay 'use {short_name}' to select."
-                self.signals.voice_preview_update.emit(status, card)
-                if key == "swara" and self.config.reply_language == "Hindi":
-                    sample = f"नमस्ते {user_n}, मैं स्वरा हूँ।"
-                elif key == "uzma":
-                    sample = f"السلام علیکم {user_n}، میں عظمیٰ ہوں، خالص اردو میں بات کر رہی ہوں۔"
-                elif key == "gul" and self.config.reply_language == "Urdu":
-                    sample = f"السلام علیکم {user_n}، میں گل ہوں۔"
-                elif info.get("sample"):
-                    sample = info["sample"].format(name=user_n)
-                else:
-                    sample = f"Hey {user_n}, I'm {short_name}."
-                self.tts.speak(
-                    sample,
-                    voice_override=info["id"],
-                    rate_override=info["rate"],
-                    pitch_override=info["pitch"],
-                    allow_fallback=False,
-                )
+        # Short crisp 1-sentence samples = 1 websocket per voice (2x faster & prevents Edge 1006 stalls)
+        entries = []
+        for key, info in items:
+            short_name = info["label"].split("—")[0].strip()
+            if key == "swara":
+                sample = f"नमस्ते {user_n}, मैं स्वरा हूँ।"
+            elif key == "uzma":
+                sample = f"السلام علیکم {user_n}، میں عظمیٰ ہوں۔"
+            elif key == "gul":
+                sample = f"Salam {user_n}, I am Gul."
+            else:
+                sample = f"Hi {user_n}, I'm {short_name}."
+            entries.append((key, info, sample))
+
+        def _on_start(idx: int, total: int, _key: str, info: dict) -> None:
             if cancel_ev.is_set() or seq != self._request_seq:
                 return
-            self.signals.voice_preview_update.emit(
-                "Pick a voice",
-                f"Available voices: {names_summary}.\nSay 'use <name>' anytime (e.g. 'use Natasha').",
-            )
-            self.tts.speak(f"Which voice do you like, {user_n}? Just say use followed by its name.")
-            if seq == self._request_seq and not cancel_ev.is_set():
-                self.signals.speech_done.emit(True)
+            short_name = info["label"].split("—")[0].strip()
+            status = f"Voice {idx}/{total}: {short_name}"
+            card = f"{idx}/{total} — {info['label']}\nSay 'use {short_name}' to select."
+            self.signals.voice_preview_update.emit(status, card)
+
+        def _on_skip(idx: int, total: int, _key: str, info: dict, _err: str) -> None:
+            if cancel_ev.is_set() or seq != self._request_seq:
+                return
+            short_name = info["label"].split("—")[0].strip()
+            status = f"Voice {idx}/{total}: {short_name} (skipped)"
+            card = f"{idx}/{total} — {info['label']}\nSkipped (service busy) — moving to next voice..."
+            self.signals.voice_preview_update.emit(status, card)
+
+        def _worker() -> None:
+            try:
+                self.tts.audition_voices(
+                    entries,
+                    on_voice_start=_on_start,
+                    on_voice_skip=_on_skip,
+                    cancel_event=cancel_ev,
+                )
+                if cancel_ev.is_set() or seq != self._request_seq:
+                    return
+                self.signals.voice_preview_update.emit(
+                    "Pick a voice",
+                    f"Available voices: {names_summary}.\nSay 'use <name>' anytime (e.g. 'use Uzma' or 'use Natasha').",
+                )
+                self.tts.speak(f"Which voice do you like, {user_n}? Say use followed by its name.")
+            except Exception as exc:
+                log.exception("Voice audition error: %s", exc)
+            finally:
+                if seq == self._request_seq and not cancel_ev.is_set():
+                    self.signals.speech_done.emit(True)
 
         threading.Thread(target=_worker, name="LumasVoicePreview", daemon=True).start()
 
