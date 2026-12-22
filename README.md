@@ -5,20 +5,20 @@
 ## Download Installer (Built via GitHub Actions)
 
 Go to **[Releases](https://github.com/d0x-dev/Lumas-Mark/releases)** or the **Actions** tab to download:
-- `LumasMark-Setup-2.0.0.exe` — Windows x64 Setup Wizard (Start Menu + Desktop shortcut + optional silent Windows startup)
-- `LumasMark-Portable-2.0.0-win64.zip` — Portable build
+- `LumasMark-Setup-2.1.0.exe` — Windows x64 Setup Wizard (Start Menu + Desktop shortcut + optional silent Windows startup)
+- `LumasMark-Portable-2.1.0-win64.zip` — Portable build
 
 ## Features
 
-- **First-Run Onboarding & Full Setup UI** (styled after `d0x-dev/Lumas`):
+- **Apple-Styled Monochrome UI** (White, Black & Silver only — animated pill toggle switches, escaped labels, scrollable sidebar rail):
   - Asks your name on first run (developer/creator stays **Furqaan**)
   - Open **Lumas Mark** anytime to manage every setting from the grouped dark sidebar
-- **Multi-Provider AI & Live Model Listing**:
+- **Multi-Provider AI & Click-to-Select Model Lists**:
   - Presets for NVIDIA Integrate, OpenAI, OpenRouter, Groq, Google Gemini, DeepSeek, Together AI, Mistral AI, Ollama (local), LM Studio (local), plus **Custom OpenAI-compatible Base URL & Headers**
-  - Live **List Available Models** (`GET {base_url}/models`) + **Test Connection**
-- **Natural Conversational Female Voice & Live Preview**:
-  - 16 Edge Neural female voices (`Salma`, `Noura`, `Layla`, `Noor`, `Noor Soft`, `Gul`, `Ava`, `Natasha`, `Michelle`, `Emma`, `Aria`, `Sonia`, `Neerja`, `Swara`, `Jenny`, `Ana`)
-  - Live in-app voice preview with rate, pitch, phrase/sentence pause controls, and auto Hindi/Urdu script routing
+  - Auto-loading **inline searchable model lists** across Onboarding, Provider Editor & Models page — click any model without typing
+- **Fast Exact Neural Female Voices (19 Voices) & Instant Preview**:
+  - 19 Edge Neural female voices (`Salma`, `Noura`, `Layla`, `Noor`, `Noor Soft`, `Gul`, `Ava`, `Natasha`, `Sonia`, `Libby`, `Emily`, `Clara`, `Neerja`, `Swara`, `Michelle`, `Emma`, `Aria`, `Jenny`, `Ana`)
+  - Single warm background asyncio loop + sequence cancellation (zero queueing delay or leaked sessions) + `allow_fallback=False` exact previews + 96-clip LRU cache
 - **Hands-Free Listening, Live Transcription & Barge-In**:
   - 85+ built-in activation phrases (`"Hi Lumas"`, `"Lumas"`, `"Anyone here"`, `"Are you listening"`, `"What up Lumas"`, `"How are you doing Lumas"`, `"Wake up"`, time greetings) + custom wake words
   - Saying a wake phrase while already active sends it as a prompt instead of hiding/re-activating

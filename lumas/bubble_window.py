@@ -30,37 +30,37 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-# Color palettes: (primary, secondary, accent, core)
+# Pure Apple monochrome palettes (white, silver, black only): (primary, secondary, accent, core)
 STATE_PALETTES: Dict[str, Tuple[Tuple[int, int, int], ...]] = {
     "standby": (
-        (98, 125, 255),
-        (140, 92, 246),
-        (56, 189, 248),
-        (230, 240, 255),
+        (142, 142, 147),
+        (72, 72, 74),
+        (199, 199, 204),
+        (242, 242, 247),
     ),
     "listening": (
-        (34, 211, 238),
-        (59, 130, 246),
-        (168, 85, 247),
-        (238, 252, 255),
+        (209, 209, 214),
+        (99, 99, 102),
+        (245, 245, 247),
+        (255, 255, 255),
     ),
     "thinking": (
-        (168, 85, 247),
-        (236, 72, 153),
-        (251, 191, 36),
-        (255, 242, 252),
+        (174, 174, 178),
+        (58, 58, 60),
+        (229, 229, 234),
+        (255, 255, 255),
     ),
     "speaking": (
-        (16, 185, 129),
-        (34, 211, 238),
-        (99, 102, 241),
-        (236, 255, 250),
+        (229, 229, 234),
+        (142, 142, 147),
+        (255, 255, 255),
+        (255, 255, 255),
     ),
     "error": (
-        (244, 63, 94),
-        (251, 146, 60),
-        (251, 113, 133),
-        (255, 240, 242),
+        (120, 120, 124),
+        (44, 44, 46),
+        (174, 174, 178),
+        (229, 229, 234),
     ),
 }
 
@@ -434,12 +434,12 @@ class LumasBubbleWindow(QWidget):
 
         self.name_label = QLabel("LUMAS")
         self.name_label.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        self.name_label.setStyleSheet("color: #7dd3fc; letter-spacing: 2px;")
+        self.name_label.setStyleSheet("color: #f5f5f7; letter-spacing: 2px;")
         header.addWidget(self.name_label)
 
         self.status_label = QLabel("Listening...")
         self.status_label.setFont(QFont("Segoe UI", 9))
-        self.status_label.setStyleSheet("color: rgba(226, 232, 240, 0.85);")
+        self.status_label.setStyleSheet("color: #aeaeb2;")
         header.addWidget(self.status_label)
 
         header.addStretch(1)
@@ -447,9 +447,9 @@ class LumasBubbleWindow(QWidget):
         self.model_badge = QLabel("")
         self.model_badge.setFont(QFont("Segoe UI", 8))
         self.model_badge.setStyleSheet(
-            "color: rgba(186, 230, 253, 0.95);"
-            "background: rgba(56, 189, 248, 0.16);"
-            "border: 1px solid rgba(56, 189, 248, 0.32);"
+            "color: #d1d1d6;"
+            "background: #1c1c1e;"
+            "border: 1px solid #3a3a3c;"
             "border-radius: 10px; padding: 3px 10px;"
         )
         self.model_badge.hide()
@@ -460,7 +460,7 @@ class LumasBubbleWindow(QWidget):
         self.user_label = QLabel("")
         self.user_label.setWordWrap(True)
         self.user_label.setFont(QFont("Segoe UI", 10))
-        self.user_label.setStyleSheet("color: rgba(148, 163, 184, 0.95); font-style: italic;")
+        self.user_label.setStyleSheet("color: #98989d; font-style: italic;")
         self.user_label.hide()
         card_layout.addWidget(self.user_label)
 
@@ -637,11 +637,14 @@ class LumasBubbleWindow(QWidget):
             self.mute_btn.setText("Muted")
             self.mute_btn.setStyleSheet(
                 "QPushButton {"
-                "  background: rgba(244, 63, 94, 0.28);"
-                "  color: #fecdd3;"
-                "  border: 1px solid rgba(244, 63, 94, 0.65);"
+                "  background: #f5f5f7;"
+                "  color: #000000;"
+                "  border: 1px solid #ffffff;"
                 "  border-radius: 12px; padding: 5px 10px;"
-                "  font-family: 'Segoe UI'; font-size: 9pt;"
+                "  font-family: 'Segoe UI'; font-size: 9pt; font-weight: 600;"
+                "}"
+                "QPushButton:hover {"
+                "  background: #d1d1d6;"
                 "}"
             )
         else:

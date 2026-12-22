@@ -64,10 +64,10 @@ def _build_tray_icon() -> QIcon:
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     grad = QRadialGradient(24, 22, 34)
-    grad.setColorAt(0.0, QColor(235, 252, 255))
-    grad.setColorAt(0.45, QColor(56, 189, 248))
-    grad.setColorAt(0.85, QColor(139, 92, 246))
-    grad.setColorAt(1.0, QColor(30, 41, 59, 0))
+    grad.setColorAt(0.0, QColor(255, 255, 255))
+    grad.setColorAt(0.55, QColor(199, 199, 204))
+    grad.setColorAt(0.88, QColor(99, 99, 102))
+    grad.setColorAt(1.0, QColor(0, 0, 0, 0))
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(grad)
     p.drawEllipse(6, 6, 52, 52)
@@ -462,6 +462,9 @@ class LumasController:
             "emma_fast": ("emma", "warm"),
             "aria": ("aria", "cheerful"),
             "sonia": ("sonia", "british", "uk", "england"),
+            "libby": ("libby", "warm british"),
+            "emily": ("emily", "irish", "ireland"),
+            "clara": ("clara", "canadian", "canada"),
             "neerja": ("neerja", "indian english", "indian"),
             "swara": ("swara", "hindi", "hinglish", "desi"),
             "jenny": ("jenny", "soft"),
@@ -610,7 +613,7 @@ class LumasController:
                 if key:
                     self.select_voice(key)
                     return True
-            if "voice" in low or "accent" in low or re.search(r"\b(?:switch|use|select|pick)\s+(?:to\s+)?(?:salma|noura|noora|layla|noor|nur|gul|ava|natasha|michelle|emma|aria|sonia|neerja|swara|jenny|ana|anna)\b", low):
+            if "voice" in low or "accent" in low or re.search(r"\b(?:switch|use|select|pick)\s+(?:to\s+)?(?:salma|noura|noora|layla|noor|nur|gul|ava|natasha|michelle|emma|aria|sonia|libby|emily|clara|neerja|swara|jenny|ana|anna)\b", low):
                 key = self._resolve_voice_key(low)
                 if key:
                     self.select_voice(key)
@@ -658,16 +661,8 @@ class LumasController:
                     sample = f"नमस्ते {user_n}, मैं स्वरा हूँ।"
                 elif key == "gul" and self.config.reply_language == "Urdu":
                     sample = f"السلام علیکم {user_n}، میں گل ہوں۔"
-                elif key == "salma":
-                    sample = f"Hi {user_n}, I'm Salma. I'm right here whenever you need me."
-                elif key == "noura":
-                    sample = f"Hi {user_n}, I'm Noura. How can I help you today?"
-                elif key == "layla":
-                    sample = f"Hi {user_n}, I'm Layla. Nice to talk with you."
-                elif key == "noor":
-                    sample = f"Hi {user_n}, I'm Noor. Take your time, I'm right here."
-                elif key == "noor_warm":
-                    sample = f"Hi {user_n}, I'm Noor Soft, speaking warmly and calmly."
+                elif info.get("sample"):
+                    sample = info["sample"].format(name=user_n)
                 else:
                     sample = f"Hey {user_n}, I'm {short_name}."
                 self.tts.speak(
@@ -675,6 +670,7 @@ class LumasController:
                     voice_override=info["id"],
                     rate_override=info["rate"],
                     pitch_override=info["pitch"],
+                    allow_fallback=False,
                 )
             if cancel_ev.is_set() or seq != self._request_seq:
                 return

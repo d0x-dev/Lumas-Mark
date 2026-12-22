@@ -1,9 +1,7 @@
-"""Lumas Mark Setup & Settings Control Center (styled after github.com/d0x-dev/Lumas).
+"""Lumas Mark Setup & Settings Control Center — Pure Apple Monochrome Edition.
 
-Provides:
-- First-run OnboardingDialog (asks user's name, picks AI provider/model, previews voice, checks mic).
-- Full LumasMarkSetupWindow with grouped left sidebar rail matching d0x-dev/Lumas palette:
-  #161615 header · #1e1e1d rail · #252524 surface · #282827 selected · #c4a6ef lavender accent.
+Strict palette: White (#FFFFFF / #F5F5F7), Silver (#D1D1D6 / #AEAEB2 / #8E8E93 / #48484A),
+and Black (#000000 / #0E0E10 / #161618 / #1C1C1E / #2C2C2E) ONLY.
 """
 
 from __future__ import annotations
@@ -12,7 +10,6 @@ import copy
 import json
 import logging
 import os
-import subprocess
 import sys
 import threading
 import webbrowser
@@ -20,13 +17,12 @@ from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
 import sounddevice as sd
-from PyQt6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
+from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
-    QApplication,
-    QCheckBox,
     QComboBox,
     QDialog,
+    QDoubleSpinBox,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -41,7 +37,6 @@ from PyQt6.QtWidgets import (
     QScrollArea,
     QSlider,
     QSpinBox,
-    QDoubleSpinBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -76,33 +71,35 @@ from lumas.music_recognizer import list_input_devices
 
 log = logging.getLogger(__name__)
 
-# Exact d0x-dev/Lumas design tokens
+# Pure Apple Monochrome Design Tokens (ONLY Black, White, and Silver)
 PALETTE = {
-    "header": "#161615",
-    "rail": "#1e1e1d",
-    "surface": "#252524",
-    "card": "#20201f",
-    "selected": "#282827",
-    "control": "#2e2e2d",
-    "hover": "#363634",
-    "edge": "#343433",
-    "line": "#30302f",
-    "text": "#ededea",
-    "secondary": "#c6c6c3",
-    "muted": "#a1a19d",
-    "accent": "#c4a6ef",
-    "accent_strong": "#b081f5",
-    "accent_ink": "#201a28",
-    "danger": "#f0aaa2",
-    "success": "#9bd8b2",
-    "warning": "#e6b984",
+    "black": "#000000",
+    "header": "#0e0e10",
+    "rail": "#0e0e10",
+    "surface": "#000000",
+    "card": "#161618",
+    "elevated": "#1c1c1e",
+    "selected": "#242426",
+    "control": "#1c1c1e",
+    "hover": "#2c2c2e",
+    "edge": "#2c2c2e",
+    "edge_strong": "#3a3a3c",
+    "line": "#242426",
+    "white": "#ffffff",
+    "text": "#f5f5f7",
+    "secondary": "#d1d1d6",
+    "muted": "#8e8e93",
+    "dim": "#636366",
+    "silver": "#c7c7cc",
+    "silver_hover": "#e5e5ea",
+    "ink_dark": "#000000",
 }
 
-LUMAS_QSS = f"""
+APPLE_QSS = f"""
 QWidget {{
     background: {PALETTE['surface']};
     color: {PALETTE['text']};
-    font-family: 'Segoe UI Variable', 'Segoe UI', sans-serif;
+    font-family: 'Segoe UI Variable', 'SF Pro Display', 'Segoe UI', sans-serif;
     font-size: 13px;
 }}
 QDialog, QMainWindow {{
@@ -126,7 +123,7 @@ QFrame#SideRail {{
 QFrame#Card {{
     background: {PALETTE['card']};
     border: 1px solid {PALETTE['edge']};
-    border-radius: 12px;
+    border-radius: 14px;
 }}
 QFrame#RowDivider {{
     background: {PALETTE['line']};
@@ -134,113 +131,165 @@ QFrame#RowDivider {{
     min-height: 1px;
 }}
 QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
-    background: {PALETTE['rail']};
+    background: {PALETTE['elevated']};
     color: {PALETTE['text']};
-    border: 1px solid {PALETTE['edge']};
-    border-radius: 7px;
-    padding: 6px 10px;
-    selection-background-color: {PALETTE['accent']};
-    selection-color: {PALETTE['accent_ink']};
+    border: 1px solid {PALETTE['edge_strong']};
+    border-radius: 9px;
+    padding: 7px 11px;
+    selection-background-color: {PALETTE['white']};
+    selection-color: {PALETTE['ink_dark']};
 }}
 QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
-    border: 1px solid {PALETTE['accent']};
+    border: 1px solid {PALETTE['silver']};
+    background: #202022;
 }}
 QComboBox::drop-down {{
     border: none;
-    width: 22px;
+    width: 26px;
+}}
+QComboBox::down-arrow {{
+    width: 0px;
+    height: 0px;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 5px solid {PALETTE['silver']};
+    margin-right: 8px;
 }}
 QComboBox QAbstractItemView {{
-    background: {PALETTE['rail']};
+    background: #141416;
     color: {PALETTE['text']};
-    border: 1px solid {PALETTE['edge']};
-    selection-background-color: {PALETTE['selected']};
-    selection-color: {PALETTE['accent']};
+    border: 1px solid {PALETTE['edge_strong']};
+    border-radius: 10px;
+    padding: 4px;
+    outline: 0;
+    selection-background-color: #2c2c2e;
+    selection-color: {PALETTE['white']};
+}}
+QComboBox QAbstractItemView::item {{
+    padding: 7px 10px;
+    border-radius: 6px;
+    min-height: 22px;
+}}
+QComboBox QAbstractItemView::item:hover {{
+    background: #242426;
+    color: {PALETTE['white']};
+}}
+QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{
+    background: transparent;
+    border: none;
+    width: 18px;
 }}
 QPushButton {{
     background: {PALETTE['control']};
     color: {PALETTE['text']};
-    border: 1px solid {PALETTE['edge']};
-    border-radius: 7px;
-    padding: 6px 13px;
+    border: 1px solid {PALETTE['edge_strong']};
+    border-radius: 9px;
+    padding: 7px 14px;
     font-weight: 500;
 }}
 QPushButton:hover {{
     background: {PALETTE['hover']};
-    border-color: #555552;
+    border-color: {PALETTE['muted']};
+    color: {PALETTE['white']};
+}}
+QPushButton:pressed {{
+    background: #3a3a3c;
 }}
 QPushButton:disabled {{
-    color: #777773;
-    background: #232322;
+    color: {PALETTE['dim']};
+    background: #141416;
+    border-color: {PALETTE['line']};
 }}
 QPushButton#PrimaryBtn {{
-    background: {PALETTE['accent']};
-    color: {PALETTE['accent_ink']};
-    border: 1px solid {PALETTE['accent']};
+    background: {PALETTE['white']};
+    color: {PALETTE['ink_dark']};
+    border: 1px solid {PALETTE['white']};
+    border-radius: 9px;
     font-weight: 600;
 }}
 QPushButton#PrimaryBtn:hover {{
-    background: {PALETTE['accent_strong']};
-    border-color: {PALETTE['accent_strong']};
+    background: {PALETTE['silver_hover']};
+    border-color: {PALETTE['silver_hover']};
+    color: {PALETTE['ink_dark']};
 }}
-QPushButton#DangerBtn {{
-    color: {PALETTE['danger']};
-    border: 1px solid #593532;
-    background: #282020;
+QPushButton#PrimaryBtn:pressed {{
+    background: {PALETTE['silver']};
+    border-color: {PALETTE['silver']};
 }}
-QPushButton#DangerBtn:hover {{
-    background: #382524;
-    border-color: {PALETTE['danger']};
+QPushButton#PrimaryBtn:disabled {{
+    background: #3a3a3c;
+    color: #8e8e93;
+    border-color: #3a3a3c;
+}}
+QPushButton#GhostDangerBtn {{
+    color: {PALETTE['secondary']};
+    border: 1px solid {PALETTE['edge_strong']};
+    background: #141416;
+}}
+QPushButton#GhostDangerBtn:hover {{
+    background: {PALETTE['hover']};
+    border-color: {PALETTE['silver']};
+    color: {PALETTE['white']};
 }}
 QPushButton#NavItem {{
     background: transparent;
     border: 1px solid transparent;
     border-radius: 9px;
-    padding: 7px 11px;
+    padding: 6px 11px;
     text-align: left;
-    color: {PALETTE['secondary']};
-    font-weight: 400;
+    color: {PALETTE['muted']};
+    font-weight: 500;
+    font-size: 13px;
 }}
 QPushButton#NavItem:hover {{
-    background: {PALETTE['hover']};
+    background: #1c1c1e;
     color: {PALETTE['text']};
 }}
 QPushButton#NavItem[selected="true"] {{
     background: {PALETTE['selected']};
-    border: 1px solid {PALETTE['edge']};
-    color: {PALETTE['text']};
+    border: 1px solid {PALETTE['edge_strong']};
+    color: {PALETTE['white']};
     font-weight: 600;
 }}
 QPushButton#PillBtn {{
     background: transparent;
     color: {PALETTE['muted']};
-    border: 1px solid {PALETTE['edge']};
+    border: 1px solid {PALETTE['edge_strong']};
     border-radius: 14px;
-    padding: 4px 12px;
+    padding: 5px 13px;
     font-size: 12px;
+    font-weight: 500;
 }}
 QPushButton#PillBtn:hover {{
-    color: {PALETTE['text']};
-    background: {PALETTE['control']};
+    color: {PALETTE['white']};
+    background: {PALETTE['elevated']};
 }}
 QPushButton#PillBtn[active="true"] {{
-    background: {PALETTE['selected']};
-    color: {PALETTE['accent']};
-    border-color: {PALETTE['accent']};
+    background: {PALETTE['white']};
+    color: {PALETTE['ink_dark']};
+    border-color: {PALETTE['white']};
+    font-weight: 600;
 }}
 QListWidget {{
-    background: {PALETTE['rail']};
-    border: 1px solid {PALETTE['edge']};
-    border-radius: 9px;
+    background: #101012;
+    border: 1px solid {PALETTE['edge_strong']};
+    border-radius: 10px;
     padding: 4px;
+    outline: 0;
 }}
 QListWidget::item {{
-    padding: 6px 8px;
-    border-radius: 6px;
+    padding: 7px 10px;
+    border-radius: 7px;
     color: {PALETTE['secondary']};
 }}
+QListWidget::item:hover {{
+    background: #1c1c1e;
+    color: {PALETTE['white']};
+}}
 QListWidget::item:selected {{
-    background: {PALETTE['selected']};
-    color: {PALETTE['accent']};
+    background: {PALETTE['white']};
+    color: {PALETTE['ink_dark']};
+    font-weight: 600;
 }}
 QScrollArea {{
     background: transparent;
@@ -251,16 +300,16 @@ QScrollArea > QWidget > QWidget {{
 }}
 QScrollBar:vertical {{
     background: transparent;
-    width: 8px;
-    margin: 2px;
+    width: 7px;
+    margin: 2px 1px 2px 1px;
 }}
 QScrollBar::handle:vertical {{
-    background: {PALETTE['edge']};
-    border-radius: 4px;
+    background: #3a3a3c;
+    border-radius: 3px;
     min-height: 28px;
 }}
 QScrollBar::handle:vertical:hover {{
-    background: #5a486d;
+    background: {PALETTE['muted']};
 }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
     height: 0px;
@@ -270,33 +319,42 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
 }}
 QSlider::groove:horizontal {{
     height: 4px;
-    background: {PALETTE['edge']};
+    background: #3a3a3c;
     border-radius: 2px;
 }}
 QSlider::sub-page:horizontal {{
-    background: {PALETTE['accent']};
+    background: {PALETTE['white']};
     border-radius: 2px;
 }}
 QSlider::handle:horizontal {{
-    background: {PALETTE['text']};
-    width: 14px;
-    height: 14px;
-    margin: -5px 0;
-    border-radius: 7px;
+    background: {PALETTE['white']};
+    border: 1px solid #8e8e93;
+    width: 16px;
+    height: 16px;
+    margin: -7px 0;
+    border-radius: 8px;
+}}
+QSlider::handle:horizontal:hover {{
+    background: {PALETTE['silver_hover']};
 }}
 QProgressBar {{
-    background: {PALETTE['rail']};
-    border: 1px solid {PALETTE['edge']};
-    border-radius: 6px;
-    height: 12px;
+    background: {PALETTE['elevated']};
+    border: 1px solid {PALETTE['edge_strong']};
+    border-radius: 5px;
+    height: 10px;
     text-align: center;
     color: transparent;
 }}
 QProgressBar::chunk {{
-    background: {PALETTE['accent']};
-    border-radius: 5px;
+    background: {PALETTE['white']};
+    border-radius: 4px;
 }}
 """
+
+
+def _esc_amp(text: str) -> str:
+    """Escape '&' as '&&' for Qt QPushButton labels so Qt never hides '&' as a mnemonic."""
+    return str(text).replace("&", "&&")
 
 
 def _load_app_icon() -> QIcon:
@@ -307,23 +365,38 @@ def _load_app_icon() -> QIcon:
     pm.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pm)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    painter.setBrush(QColor(PALETTE["accent"]))
-    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor("#f5f5f7"))
+    painter.setPen(QPen(QColor("#48484a"), 2))
     painter.drawEllipse(8, 8, 48, 48)
     painter.end()
     return QIcon(pm)
 
 
 class ToggleSwitch(QWidget):
-    """Exact d0x-dev/Lumas style pill toggle switch (44x25)."""
+    """Animated Apple-style pill toggle switch in pure White, Black & Silver (50x28)."""
 
     toggled = pyqtSignal(bool)
 
     def __init__(self, checked: bool = False, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._checked = bool(checked)
-        self.setFixedSize(44, 25)
+        self._pos = 1.0 if self._checked else 0.0
+        self.setFixedSize(50, 28)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        self._anim = QTimer(self)
+        self._anim.setInterval(12)
+        self._anim.timeout.connect(self._step)
+
+    def _step(self) -> None:
+        target = 1.0 if self._checked else 0.0
+        diff = target - self._pos
+        if abs(diff) < 0.03:
+            self._pos = target
+            self._anim.stop()
+        else:
+            self._pos += diff * 0.34
+        self.update()
 
     def isChecked(self) -> bool:
         return self._checked
@@ -332,7 +405,7 @@ class ToggleSwitch(QWidget):
         val = bool(val)
         if self._checked != val:
             self._checked = val
-            self.update()
+            self._anim.start()
             if emit:
                 self.toggled.emit(self._checked)
 
@@ -344,21 +417,32 @@ class ToggleSwitch(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        rect = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
-        if self._checked:
-            p.setBrush(QColor(PALETTE["accent"]))
-            p.setPen(QPen(QColor(PALETTE["accent"]), 1.0))
-            knob_x = self.width() - 21.0
-            knob_color = QColor("#1e1e1d")
-        else:
-            p.setBrush(QColor("#494947"))
-            p.setPen(QPen(QColor(PALETTE["edge"]), 1.0))
-            knob_x = 4.0
-            knob_color = QColor("#b1b1ad")
-        p.drawRoundedRect(rect, 12.5, 12.5)
-        p.setBrush(knob_color)
+
+        t = self._pos
+        # Track blends smoothly from dark obsidian-silver (#2c2c2e) -> pure Apple white (#f5f5f7)
+        tr = int(44 + (245 - 44) * t)
+        tg = int(44 + (245 - 44) * t)
+        tb = int(46 + (247 - 46) * t)
+        br = int(72 + (255 - 72) * t)
+        bg = int(72 + (255 - 72) * t)
+        bb = int(74 + (255 - 74) * t)
+
+        rect = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
+        p.setBrush(QColor(tr, tg, tb))
+        p.setPen(QPen(QColor(br, bg, bb), 1.0))
+        p.drawRoundedRect(rect, 13.25, 13.25)
+
+        # Thumb slides smoothly from x=3 -> x=25, blending silver (#d1d1d6) -> pure black (#0e0e10)
+        knob_d = 22.0
+        knob_x = 3.0 + (self.width() - knob_d - 6.0) * t
+        knob_y = (self.height() - knob_d) / 2.0
+        kv = int(209 + (14 - 209) * t)
+        # Subtle shadow ring
         p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(QPointF(knob_x + 8.5, self.height() / 2.0), 8.5, 8.5)
+        p.setBrush(QColor(0, 0, 0, 48))
+        p.drawEllipse(QRectF(knob_x, knob_y + 1.0, knob_d, knob_d))
+        p.setBrush(QColor(kv, kv, min(255, kv + 2)))
+        p.drawEllipse(QRectF(knob_x, knob_y, knob_d, knob_d))
         p.end()
 
 
@@ -366,7 +450,7 @@ class _AsyncSignals(QObject):
     models_loaded = pyqtSignal(str, list, str)  # (provider_id, models, err)
     test_done = pyqtSignal(str, bool, str)  # (key, ok, message)
     mic_level = pyqtSignal(float)
-    preview_finished = pyqtSignal()
+    preview_status = pyqtSignal(str, str, bool)  # (target, msg, is_done)
 
 
 def _make_divider() -> QFrame:
@@ -379,7 +463,7 @@ def _make_card() -> tuple[QFrame, QVBoxLayout]:
     frame = QFrame()
     frame.setObjectName("Card")
     lay = QVBoxLayout(frame)
-    lay.setContentsMargins(16, 12, 16, 12)
+    lay.setContentsMargins(18, 14, 18, 14)
     lay.setSpacing(10)
     return frame, lay
 
@@ -387,12 +471,12 @@ def _make_card() -> tuple[QFrame, QVBoxLayout]:
 def _make_setting_row(title: str, description: str, control: QWidget) -> QWidget:
     row = QWidget()
     lay = QHBoxLayout(row)
-    lay.setContentsMargins(2, 6, 2, 6)
+    lay.setContentsMargins(2, 5, 2, 5)
     lay.setSpacing(20)
     copy_box = QVBoxLayout()
     copy_box.setSpacing(2)
     t_lbl = QLabel(title)
-    t_lbl.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {PALETTE['text']};")
+    t_lbl.setStyleSheet(f"font-size: 13.5px; font-weight: 600; color: {PALETTE['text']};")
     copy_box.addWidget(t_lbl)
     if description:
         d_lbl = QLabel(description)
@@ -407,10 +491,10 @@ def _make_setting_row(title: str, description: str, control: QWidget) -> QWidget
 def _section_heading(title: str, subtitle: str) -> QWidget:
     w = QWidget()
     lay = QVBoxLayout(w)
-    lay.setContentsMargins(0, 0, 0, 12)
+    lay.setContentsMargins(0, 0, 0, 10)
     lay.setSpacing(3)
     h = QLabel(title)
-    h.setStyleSheet(f"font-size: 20px; font-weight: 650; color: {PALETTE['text']};")
+    h.setStyleSheet(f"font-size: 22px; font-weight: 650; color: {PALETTE['white']}; letter-spacing: -0.3px;")
     s = QLabel(subtitle)
     s.setWordWrap(True)
     s.setStyleSheet(f"font-size: 13px; color: {PALETTE['muted']};")
@@ -423,41 +507,70 @@ def _wrap_scroll(inner: QWidget) -> QScrollArea:
     sc = QScrollArea()
     sc.setWidgetResizable(True)
     sc.setFrameShape(QFrame.Shape.NoFrame)
+    sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     sc.setWidget(inner)
     return sc
 
 
-def _badge_label(text: str, color: str = "", bg: str = "") -> QLabel:
+def _badge_label(text: str, inverted: bool = False) -> QLabel:
+    """Crisp compact monochrome pill badge (never stretches vertically)."""
     lbl = QLabel(text)
-    c = color or PALETTE["accent"]
-    b = bg or "#302a38"
-    lbl.setStyleSheet(
-        f"color: {c}; background: {b}; border: 1px solid {PALETTE['edge']}; "
-        f"border-radius: 10px; padding: 2px 9px; font-size: 11px; font-weight: 600;"
-    )
+    lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    lbl.setFixedHeight(24)
+    if inverted:
+        lbl.setStyleSheet(
+            f"color: {PALETTE['ink_dark']}; background: {PALETTE['white']}; "
+            f"border: 1px solid {PALETTE['white']}; border-radius: 12px; "
+            f"padding: 0px 10px; font-size: 11px; font-weight: 700;"
+        )
+    else:
+        lbl.setStyleSheet(
+            f"color: {PALETTE['secondary']}; background: {PALETTE['elevated']}; "
+            f"border: 1px solid {PALETTE['edge_strong']}; border-radius: 12px; "
+            f"padding: 0px 10px; font-size: 11px; font-weight: 600;"
+        )
     return lbl
 
 
+def _voice_sample_for(key: Optional[str], user_name: str) -> str:
+    info = VOICE_PACKS.get(key or "")
+    nm = (user_name or "there").strip() or "there"
+    if info and info.get("sample"):
+        return info["sample"].format(name=nm)
+    return f"Hello {nm}, I am ready whenever you need me."
+
+
+def _open_uri(uri: str) -> None:
+    try:
+        if sys.platform == "win32":
+            os.startfile(uri)  # type: ignore[attr-defined]
+        else:
+            webbrowser.open(uri)
+    except Exception as exc:
+        log.warning("Could not open %s: %s", uri, exc)
+
+
 class ProviderEditorDialog(QDialog):
-    """Modal editor to configure any AI provider, add custom URL/headers, test, or list models."""
+    """Modal editor with live searchable model list (single-click to pick, zero typing)."""
 
     def __init__(self, provider: Dict[str, Any], is_new: bool = False, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle(("Add Custom Provider" if is_new else f"Configure {provider.get('name', 'Provider')}") + f" — {APP_NAME}")
         self.setWindowIcon(_load_app_icon())
-        self.setMinimumWidth(560)
-        self.setStyleSheet(LUMAS_QSS)
+        self.setMinimumSize(620, 580)
+        self.setStyleSheet(APPLE_QSS)
         self.provider = copy.deepcopy(provider)
+        self._all_models: List[str] = []
         self._sigs = _AsyncSignals()
         self._sigs.models_loaded.connect(self._on_models_loaded)
         self._sigs.test_done.connect(self._on_test_done)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setContentsMargins(22, 20, 22, 20)
         lay.setSpacing(12)
 
         hdr = QLabel("Add Custom OpenAI-Compatible Provider" if is_new else f"Configure {provider.get('name', '')}")
-        hdr.setStyleSheet(f"font-size: 17px; font-weight: 650; color: {PALETTE['text']};")
+        hdr.setStyleSheet(f"font-size: 18px; font-weight: 650; color: {PALETTE['white']};")
         lay.addWidget(hdr)
 
         form = QFormLayout()
@@ -473,7 +586,7 @@ class ProviderEditorDialog(QDialog):
         key_row = QHBoxLayout()
         self.api_key_edit = QLineEdit(str(self.provider.get("api_key", "")))
         self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.api_key_edit.setPlaceholderText("Paste API key (optional for local Ollama / LM Studio)")
+        self.api_key_edit.setPlaceholderText("Paste API key (optional for Ollama / LM Studio)")
         key_row.addWidget(self.api_key_edit, 1)
         self.show_key_btn = QPushButton("Show")
         self.show_key_btn.setFixedWidth(64)
@@ -482,32 +595,52 @@ class ProviderEditorDialog(QDialog):
         form.addRow("API Key:", key_row)
 
         model_row = QHBoxLayout()
-        self.model_combo = QComboBox()
-        self.model_combo.setEditable(True)
-        cur_model = str(self.provider.get("primary_model", ""))
-        if cur_model:
-            self.model_combo.addItem(cur_model)
-        self.model_combo.setCurrentText(cur_model)
-        model_row.addWidget(self.model_combo, 1)
+        self.model_edit = QLineEdit(str(self.provider.get("primary_model", "")))
+        self.model_edit.setPlaceholderText("Click 'List Models' and select below")
+        model_row.addWidget(self.model_edit, 1)
         self.list_models_btn = QPushButton("List Models")
+        self.list_models_btn.setObjectName("PrimaryBtn")
         self.list_models_btn.clicked.connect(self._fetch_models)
         model_row.addWidget(self.list_models_btn)
-        form.addRow("Primary Model:", model_row)
+        form.addRow("Selected Model:", model_row)
 
+        lay.addLayout(form)
+
+        # Inline searchable list of ALL models (single-click selects immediately!)
+        list_card, lc = _make_card()
+        lh = QHBoxLayout()
+        self.model_count_lbl = QLabel("Available Models")
+        self.model_count_lbl.setStyleSheet(f"font-size: 12px; font-weight: 600; color: {PALETTE['secondary']};")
+        lh.addWidget(self.model_count_lbl)
+        lh.addStretch(1)
+        self.model_filter = QLineEdit()
+        self.model_filter.setPlaceholderText("Filter models...")
+        self.model_filter.setFixedWidth(210)
+        self.model_filter.textChanged.connect(self._filter_list)
+        lh.addWidget(self.model_filter)
+        lc.addLayout(lh)
+
+        self.model_list = QListWidget()
+        self.model_list.setMinimumHeight(140)
+        self.model_list.itemClicked.connect(lambda it: self.model_edit.setText(it.text()))
+        lc.addWidget(self.model_list)
+        lay.addWidget(list_card, 1)
+
+        extra = QFormLayout()
+        extra.setSpacing(8)
         self.fallbacks_edit = QLineEdit(", ".join(self.provider.get("fallback_models") or []))
         self.fallbacks_edit.setPlaceholderText("Optional comma-separated fallback model IDs")
-        form.addRow("Fallback Models:", self.fallbacks_edit)
+        extra.addRow("Fallback Models:", self.fallbacks_edit)
 
         self.headers_edit = QLineEdit(
             json.dumps(self.provider.get("custom_headers") or {}) if self.provider.get("custom_headers") else ""
         )
         self.headers_edit.setPlaceholderText('Optional JSON headers, e.g. {"HTTP-Referer": "https://example.com"}')
-        form.addRow("Custom Headers:", self.headers_edit)
+        extra.addRow("Custom Headers:", self.headers_edit)
 
         self.enabled_toggle = ToggleSwitch(bool(self.provider.get("enabled", True)))
-        form.addRow("Enabled:", self.enabled_toggle)
-
-        lay.addLayout(form)
+        extra.addRow("Enabled:", self.enabled_toggle)
+        lay.addLayout(extra)
 
         self.status_lbl = QLabel("")
         self.status_lbl.setWordWrap(True)
@@ -527,6 +660,11 @@ class ProviderEditorDialog(QDialog):
         save_btn.clicked.connect(self._accept_save)
         btn_row.addWidget(save_btn)
         lay.addLayout(btn_row)
+
+        # Auto-load models if key or local server is already set
+        base = self.base_url_edit.text().strip().lower()
+        if self.api_key_edit.text().strip() or any(h in base for h in ("localhost", "127.0.0.1")):
+            QTimer.singleShot(120, self._fetch_models)
 
     def _toggle_key_visibility(self) -> None:
         if self.api_key_edit.echoMode() == QLineEdit.EchoMode.Password:
@@ -552,10 +690,9 @@ class ProviderEditorDialog(QDialog):
             hdrs = self._parse_headers()
         except Exception as exc:
             self.status_lbl.setText(f"Invalid headers JSON: {exc}")
-            self.status_lbl.setStyleSheet(f"font-size: 12px; color: {PALETTE['danger']};")
             return
         self.list_models_btn.setEnabled(False)
-        self.status_lbl.setText("Fetching available models...")
+        self.status_lbl.setText("Fetching all available models...")
         self.status_lbl.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']};")
 
         def _work() -> None:
@@ -571,20 +708,29 @@ class ProviderEditorDialog(QDialog):
         self.list_models_btn.setEnabled(True)
         if err:
             self.status_lbl.setText(f"Could not list models: {err}")
-            self.status_lbl.setStyleSheet(f"font-size: 12px; color: {PALETTE['danger']};")
+            self.status_lbl.setStyleSheet(f"font-size: 12px; color: {PALETTE['secondary']};")
             return
-        cur = self.model_combo.currentText().strip()
-        self.model_combo.clear()
-        self.model_combo.addItems(models)
-        if cur:
-            self.model_combo.setCurrentText(cur)
-        self.status_lbl.setText(f"Loaded {len(models)} models from endpoint.")
-        self.status_lbl.setStyleSheet(f"font-size: 12px; color: {PALETTE['success']};")
+        self._all_models = list(models)
+        self._filter_list(self.model_filter.text())
+        self.model_count_lbl.setText(f"Available Models ({len(models)}) — click to select")
+        self.status_lbl.setText(f"Loaded {len(models)} models. Click any model in the list to select it.")
+        self.status_lbl.setStyleSheet(f"font-size: 12px; color: {PALETTE['text']};")
+
+    def _filter_list(self, q: str) -> None:
+        ql = q.strip().lower()
+        cur = self.model_edit.text().strip()
+        self.model_list.clear()
+        for m in self._all_models:
+            if not ql or ql in m.lower():
+                item = QListWidgetItem(m)
+                self.model_list.addItem(item)
+                if m == cur:
+                    self.model_list.setCurrentItem(item)
 
     def _test_conn(self) -> None:
         base = self.base_url_edit.text().strip()
         key = self.api_key_edit.text().strip()
-        mdl = self.model_combo.currentText().strip()
+        mdl = self.model_edit.text().strip()
         try:
             hdrs = self._parse_headers()
         except Exception as exc:
@@ -602,9 +748,10 @@ class ProviderEditorDialog(QDialog):
 
     def _on_test_done(self, _k: str, ok: bool, msg: str) -> None:
         self.test_btn.setEnabled(True)
-        color = PALETTE["success"] if ok else PALETTE["danger"]
         self.status_lbl.setText(msg)
-        self.status_lbl.setStyleSheet(f"font-size: 12px; color: {color};")
+        self.status_lbl.setStyleSheet(
+            f"font-size: 12px; color: {PALETTE['white'] if ok else PALETTE['secondary']};"
+        )
 
     def _accept_save(self) -> None:
         base = self.base_url_edit.text().strip().rstrip("/")
@@ -619,7 +766,7 @@ class ProviderEditorDialog(QDialog):
         self.provider["name"] = self.name_edit.text().strip() or "Custom Provider"
         self.provider["base_url"] = base
         self.provider["api_key"] = self.api_key_edit.text().strip()
-        self.provider["primary_model"] = self.model_combo.currentText().strip()
+        self.provider["primary_model"] = self.model_edit.text().strip()
         self.provider["fallback_models"] = [
             m.strip() for m in self.fallbacks_edit.text().split(",") if m.strip()
         ]
@@ -635,16 +782,16 @@ class CustomSourceDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"Custom Data Source API — {APP_NAME}")
         self.setWindowIcon(_load_app_icon())
-        self.setMinimumWidth(500)
-        self.setStyleSheet(LUMAS_QSS)
+        self.setMinimumWidth(520)
+        self.setStyleSheet(APPLE_QSS)
         self.source = copy.deepcopy(source) if source else {"name": "", "endpoint": "", "api_key": "", "enabled": True}
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setContentsMargins(22, 20, 22, 20)
         lay.setSpacing(12)
 
         hdr = QLabel("Add Custom Data Source / Search API")
-        hdr.setStyleSheet(f"font-size: 16px; font-weight: 650; color: {PALETTE['text']};")
+        hdr.setStyleSheet(f"font-size: 17px; font-weight: 650; color: {PALETTE['white']};")
         lay.addWidget(hdr)
 
         form = QFormLayout()
@@ -694,7 +841,7 @@ class CustomSourceDialog(QDialog):
 
 
 class OnboardingDialog(QDialog):
-    """First-run wizard: asks user's name, AI provider, voice preview & mic check."""
+    """Apple-styled monochrome first-run setup wizard (Name -> Provider + Model List -> Voice & Perms)."""
 
     def __init__(self, config: LumasConfig, tts: Any = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -702,13 +849,15 @@ class OnboardingDialog(QDialog):
         self.tts = tts
         self.setWindowTitle(f"Welcome to {APP_NAME}")
         self.setWindowIcon(_load_app_icon())
-        self.setMinimumSize(680, 560)
-        self.setStyleSheet(LUMAS_QSS)
+        self.setMinimumSize(720, 620)
+        self.setStyleSheet(APPLE_QSS)
         self._sigs = _AsyncSignals()
         self._sigs.models_loaded.connect(self._on_models_loaded)
         self._sigs.test_done.connect(self._on_test_done)
         self._sigs.mic_level.connect(self._on_mic_level)
+        self._sigs.preview_status.connect(self._on_preview_status)
         self._mic_stream: Optional[sd.InputStream] = None
+        self._ob_all_models: List[str] = []
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -722,14 +871,14 @@ class OnboardingDialog(QDialog):
         hl.setContentsMargins(22, 0, 22, 0)
         hl.setSpacing(10)
         icon_lbl = QLabel()
-        icon_lbl.setPixmap(_load_app_icon().pixmap(28, 28))
+        icon_lbl.setPixmap(_load_app_icon().pixmap(26, 26))
         hl.addWidget(icon_lbl)
         t_lbl = QLabel(f"Welcome to {APP_NAME}")
-        t_lbl.setStyleSheet(f"font-size: 16px; font-weight: 650; color: {PALETTE['text']};")
+        t_lbl.setStyleSheet(f"font-size: 16px; font-weight: 650; color: {PALETTE['white']};")
         hl.addWidget(t_lbl)
         hl.addStretch(1)
         self.step_pill = _badge_label("Step 1 of 3")
-        hl.addWidget(self.step_pill)
+        hl.addWidget(self.step_pill, 0, Qt.AlignmentFlag.AlignVCenter)
         root.addWidget(header)
 
         # Pages
@@ -762,38 +911,41 @@ class OnboardingDialog(QDialog):
     def _build_step1_identity(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(36, 32, 36, 20)
-        lay.setSpacing(14)
+        lay.setContentsMargins(40, 34, 40, 24)
+        lay.setSpacing(16)
 
-        title = QLabel("Let's personalize your AI voice assistant")
-        title.setStyleSheet(f"font-size: 24px; font-weight: 600; color: {PALETTE['text']};")
+        title = QLabel("Personalize your assistant")
+        title.setStyleSheet(f"font-size: 26px; font-weight: 650; color: {PALETTE['white']};")
         lay.addWidget(title)
 
         sub = QLabel(
-            f"{APP_NAME} is built by {DEVELOPER_NAME}. Enter your name so your assistant greets and addresses you naturally — "
-            "you can change every provider, voice, data source, and permission anytime inside Lumas Mark Settings."
+            f"{APP_NAME} is built by {DEVELOPER_NAME}. Enter your name so your assistant addresses you naturally — "
+            "you can change providers, voices, data sources, and permissions anytime inside Settings."
         )
         sub.setWordWrap(True)
-        sub.setStyleSheet(f"font-size: 13px; color: {PALETTE['muted']};")
+        sub.setStyleSheet(f"font-size: 13.5px; color: {PALETTE['muted']};")
         lay.addWidget(sub)
 
         card, cl = _make_card()
         lbl = QLabel("What should Lumas call you?")
-        lbl.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {PALETTE['text']};")
+        lbl.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {PALETTE['white']};")
         cl.addWidget(lbl)
         self.user_name_edit = QLineEdit(self.config.user_name if self.config.user_name != DEVELOPER_NAME else "")
-        self.user_name_edit.setPlaceholderText("Enter your name (e.g. Alex, Furqaan, Sarah...)")
-        self.user_name_edit.setMinimumHeight(40)
+        self.user_name_edit.setPlaceholderText("Enter your name (e.g. Furqaan, Alex, Sarah...)")
+        self.user_name_edit.setMinimumHeight(42)
         cl.addWidget(self.user_name_edit)
 
+        cl.addWidget(_make_divider())
         lang_row = QHBoxLayout()
-        ll = QLabel("Preferred reply language:")
-        ll.setStyleSheet(f"color: {PALETTE['secondary']};")
+        ll = QLabel("Preferred reply language")
+        ll.setStyleSheet(f"font-weight: 600; color: {PALETTE['text']};")
         lang_row.addWidget(ll)
+        lang_row.addStretch(1)
         self.reply_lang_combo = QComboBox()
         self.reply_lang_combo.addItems(REPLY_LANGUAGES)
         self.reply_lang_combo.setCurrentText(self.config.reply_language)
-        lang_row.addWidget(self.reply_lang_combo, 1)
+        self.reply_lang_combo.setFixedWidth(220)
+        lang_row.addWidget(self.reply_lang_combo)
         cl.addLayout(lang_row)
         lay.addWidget(card)
         lay.addStretch(1)
@@ -802,21 +954,16 @@ class OnboardingDialog(QDialog):
     def _build_step2_provider(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(36, 26, 36, 16)
-        lay.setSpacing(12)
+        lay.setContentsMargins(36, 22, 36, 14)
+        lay.setSpacing(10)
 
         title = QLabel("Connect your AI Provider")
-        title.setStyleSheet(f"font-size: 22px; font-weight: 600; color: {PALETTE['text']};")
+        title.setStyleSheet(f"font-size: 22px; font-weight: 650; color: {PALETTE['white']};")
         lay.addWidget(title)
-
-        sub = QLabel("Choose any OpenAI-compatible provider or local endpoint (Ollama / LM Studio). Your API key is stored locally only.")
-        sub.setWordWrap(True)
-        sub.setStyleSheet(f"font-size: 13px; color: {PALETTE['muted']};")
-        lay.addWidget(sub)
 
         card, cl = _make_card()
         form = QFormLayout()
-        form.setSpacing(10)
+        form.setSpacing(9)
 
         self.prov_combo = QComboBox()
         for p in PROVIDER_PRESETS:
@@ -829,32 +976,49 @@ class OnboardingDialog(QDialog):
 
         self.ob_api_key = QLineEdit()
         self.ob_api_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.ob_api_key.setPlaceholderText("Paste your API key (leave blank for local Ollama/LM Studio)")
+        self.ob_api_key.setPlaceholderText("Paste API key (blank for Ollama / LM Studio)")
         form.addRow("API Key:", self.ob_api_key)
 
         mr = QHBoxLayout()
-        self.ob_model = QComboBox()
-        self.ob_model.setEditable(True)
-        mr.addWidget(self.ob_model, 1)
+        self.ob_model_edit = QLineEdit()
+        self.ob_model_edit.setPlaceholderText("Select a model from the list below")
+        mr.addWidget(self.ob_model_edit, 1)
         self.ob_list_btn = QPushButton("List Models")
+        self.ob_list_btn.setObjectName("PrimaryBtn")
         self.ob_list_btn.clicked.connect(self._ob_fetch_models)
         mr.addWidget(self.ob_list_btn)
-        form.addRow("Model:", mr)
-
+        form.addRow("Selected Model:", mr)
         cl.addLayout(form)
+
+        # Always-visible searchable list of ALL available models — click to pick!
+        lh = QHBoxLayout()
+        self.ob_models_hdr = QLabel("Available Models — click 'List Models' to load all")
+        self.ob_models_hdr.setStyleSheet(f"font-size: 12px; font-weight: 600; color: {PALETTE['secondary']};")
+        lh.addWidget(self.ob_models_hdr)
+        lh.addStretch(1)
+        self.ob_model_filter = QLineEdit()
+        self.ob_model_filter.setPlaceholderText("Search models...")
+        self.ob_model_filter.setFixedWidth(190)
+        self.ob_model_filter.textChanged.connect(self._ob_filter_models)
+        lh.addWidget(self.ob_model_filter)
+        cl.addLayout(lh)
+
+        self.ob_model_list = QListWidget()
+        self.ob_model_list.setMinimumHeight(145)
+        self.ob_model_list.itemClicked.connect(lambda it: self.ob_model_edit.setText(it.text()))
+        cl.addWidget(self.ob_model_list)
 
         tr = QHBoxLayout()
         self.ob_test_btn = QPushButton("Test Connection")
         self.ob_test_btn.clicked.connect(self._ob_test)
         tr.addWidget(self.ob_test_btn)
-        self.ob_status = QLabel("You can also skip this now and configure later in Settings.")
+        self.ob_status = QLabel("Skip anytime and configure later in Settings.")
         self.ob_status.setWordWrap(True)
         self.ob_status.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']};")
         tr.addWidget(self.ob_status, 1)
         cl.addLayout(tr)
 
-        lay.addWidget(card)
-        lay.addStretch(1)
+        lay.addWidget(card, 1)
         self._on_preset_changed(0)
         return w
 
@@ -865,31 +1029,43 @@ class OnboardingDialog(QDialog):
         lay.setSpacing(12)
 
         title = QLabel("Voice, Microphone & Permissions")
-        title.setStyleSheet(f"font-size: 22px; font-weight: 600; color: {PALETTE['text']};")
+        title.setStyleSheet(f"font-size: 22px; font-weight: 650; color: {PALETTE['white']};")
         lay.addWidget(title)
 
         card, cl = _make_card()
         vr = QHBoxLayout()
-        vl = QLabel("Voice Pack:")
-        vl.setStyleSheet(f"font-weight: 600; color: {PALETTE['text']};")
+        vl = QLabel("Voice Pack")
+        vl.setStyleSheet(f"font-weight: 600; color: {PALETTE['white']};")
         vr.addWidget(vl)
+        vr.addSpacing(8)
         self.ob_voice_combo = QComboBox()
         for k, info in VOICE_PACKS.items():
             self.ob_voice_combo.addItem(info["label"], k)
             if info["id"] == self.config.voice:
                 self.ob_voice_combo.setCurrentIndex(self.ob_voice_combo.count() - 1)
         vr.addWidget(self.ob_voice_combo, 1)
-        prev_btn = QPushButton("▶ Preview")
-        prev_btn.clicked.connect(self._ob_preview_voice)
-        vr.addWidget(prev_btn)
+        self.ob_prev_btn = QPushButton("▸ Preview")
+        self.ob_prev_btn.setObjectName("PrimaryBtn")
+        self.ob_prev_btn.clicked.connect(self._ob_preview_voice)
+        vr.addWidget(self.ob_prev_btn)
+        ob_stop_btn = QPushButton("■")
+        ob_stop_btn.setFixedWidth(36)
+        ob_stop_btn.setToolTip("Stop preview")
+        ob_stop_btn.clicked.connect(lambda: self.tts and self.tts.stop())
+        vr.addWidget(ob_stop_btn)
         cl.addLayout(vr)
+
+        self.ob_voice_status = QLabel("Select any voice and click Preview — plays exact voice instantly without fallback.")
+        self.ob_voice_status.setWordWrap(True)
+        self.ob_voice_status.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']};")
+        cl.addWidget(self.ob_voice_status)
         cl.addWidget(_make_divider())
 
-        # Mic permission check
         mr = QHBoxLayout()
-        ml = QLabel("Microphone check:")
-        ml.setStyleSheet(f"font-weight: 600; color: {PALETTE['text']};")
+        ml = QLabel("Microphone Level")
+        ml.setStyleSheet(f"font-weight: 600; color: {PALETTE['white']};")
         mr.addWidget(ml)
+        mr.addSpacing(8)
         self.ob_mic_bar = QProgressBar()
         self.ob_mic_bar.setRange(0, 100)
         mr.addWidget(self.ob_mic_bar, 1)
@@ -901,8 +1077,10 @@ class OnboardingDialog(QDialog):
         cl.addWidget(_make_divider())
         self.ob_song_sw = ToggleSwitch(self.config.enable_song_recognition)
         cl.addWidget(_make_setting_row("Song Recognition (Shazam)", "Identify playing music via Stereo Mix or microphone.", self.ob_song_sw))
+        cl.addWidget(_make_divider())
         self.ob_pc_sw = ToggleSwitch(self.config.enable_pc_control)
         cl.addWidget(_make_setting_row("Desktop Control & OCR", "Allow opening/closing apps, clicking text & reading screen.", self.ob_pc_sw))
+        cl.addWidget(_make_divider())
         self.ob_autostart_sw = ToggleSwitch(True)
         cl.addWidget(_make_setting_row("Start Automatically with Windows", "Listen silently in standby after reboot.", self.ob_autostart_sw))
         lay.addWidget(card)
@@ -915,17 +1093,17 @@ class OnboardingDialog(QDialog):
         existing = next((p for p in self.config.providers if p.get("id") == pid), None)
         self.ob_base_url.setText((existing or {}).get("base_url") or preset["base_url"])
         self.ob_api_key.setText((existing or {}).get("api_key") or "")
-        self.ob_model.clear()
         mdl = (existing or {}).get("primary_model") or preset["default_model"]
-        if mdl:
-            self.ob_model.addItem(mdl)
-            self.ob_model.setCurrentText(mdl)
+        self.ob_model_edit.setText(mdl)
+        self._ob_all_models = []
+        self.ob_model_list.clear()
+        self.ob_models_hdr.setText("Available Models — click 'List Models' to load all")
 
     def _ob_fetch_models(self) -> None:
         base = self.ob_base_url.text().strip()
         key = self.ob_api_key.text().strip()
         self.ob_list_btn.setEnabled(False)
-        self.ob_status.setText("Fetching models...")
+        self.ob_status.setText("Fetching all available models...")
 
         def _w() -> None:
             try:
@@ -940,20 +1118,29 @@ class OnboardingDialog(QDialog):
         self.ob_list_btn.setEnabled(True)
         if err:
             self.ob_status.setText(f"Could not fetch models: {err}")
-            self.ob_status.setStyleSheet(f"font-size: 12px; color: {PALETTE['danger']};")
+            self.ob_status.setStyleSheet(f"font-size: 12px; color: {PALETTE['secondary']};")
             return
-        cur = self.ob_model.currentText().strip()
-        self.ob_model.clear()
-        self.ob_model.addItems(models)
-        if cur:
-            self.ob_model.setCurrentText(cur)
-        self.ob_status.setText(f"Found {len(models)} models!")
-        self.ob_status.setStyleSheet(f"font-size: 12px; color: {PALETTE['success']};")
+        self._ob_all_models = list(models)
+        self._ob_filter_models(self.ob_model_filter.text())
+        self.ob_models_hdr.setText(f"Available Models ({len(models)}) — click to select")
+        self.ob_status.setText(f"Loaded {len(models)} models! Click any row to select without typing.")
+        self.ob_status.setStyleSheet(f"font-size: 12px; color: {PALETTE['white']};")
+
+    def _ob_filter_models(self, q: str) -> None:
+        ql = q.strip().lower()
+        cur = self.ob_model_edit.text().strip()
+        self.ob_model_list.clear()
+        for m in self._ob_all_models:
+            if not ql or ql in m.lower():
+                item = QListWidgetItem(m)
+                self.ob_model_list.addItem(item)
+                if m == cur:
+                    self.ob_model_list.setCurrentItem(item)
 
     def _ob_test(self) -> None:
         base = self.ob_base_url.text().strip()
         key = self.ob_api_key.text().strip()
-        mdl = self.ob_model.currentText().strip()
+        mdl = self.ob_model_edit.text().strip()
         self.ob_test_btn.setEnabled(False)
         self.ob_status.setText("Testing...")
 
@@ -967,7 +1154,7 @@ class OnboardingDialog(QDialog):
         self.ob_test_btn.setEnabled(True)
         self.ob_status.setText(msg)
         self.ob_status.setStyleSheet(
-            f"font-size: 12px; color: {PALETTE['success'] if ok else PALETTE['danger']};"
+            f"font-size: 12px; color: {PALETTE['white'] if ok else PALETTE['secondary']};"
         )
 
     def _ob_preview_voice(self) -> None:
@@ -978,12 +1165,30 @@ class OnboardingDialog(QDialog):
         if not info:
             return
         name = self.user_name_edit.text().strip() or "there"
-        sample = f"Hi {name}! I'm Lumas Mark2, ready to help whenever you call me."
-        self.tts.stop()
-        threading.Thread(
-            target=lambda: self.tts.speak(sample, voice_override=info["id"], rate_override=info["rate"], pitch_override=info["pitch"]),
-            daemon=True,
-        ).start()
+        short_name = info["label"].split("—")[0].strip()
+        sample = _voice_sample_for(key, name)
+        self.ob_voice_status.setText(f"Playing {short_name} ({info['id']})...")
+
+        def _run() -> None:
+            err_box: List[str] = []
+            self.tts.speak(
+                sample,
+                voice_override=info["id"],
+                rate_override=info["rate"],
+                pitch_override=info["pitch"],
+                allow_fallback=False,
+                on_error=lambda e: err_box.append(e),
+            )
+            if err_box:
+                self._sigs.preview_status.emit("ob", err_box[0], True)
+            else:
+                self._sigs.preview_status.emit("ob", f"Previewed {short_name} ({info['id']}).", True)
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _on_preview_status(self, target: str, msg: str, _done: bool) -> None:
+        if target == "ob" and hasattr(self, "ob_voice_status"):
+            self.ob_voice_status.setText(msg)
 
     def _start_mic_meter(self) -> None:
         self._stop_mic_meter()
@@ -1013,7 +1218,7 @@ class OnboardingDialog(QDialog):
         idx = self.stack.currentIndex()
         self.step_pill.setText(f"Step {idx + 1} of 3")
         self.back_btn.setVisible(idx > 0)
-        self.next_btn.setText("Save & Start Lumas Mark" if idx == 2 else "Continue")
+        self.next_btn.setText(_esc_amp("Save & Start Lumas Mark") if idx == 2 else "Continue")
         if idx == 2:
             self._start_mic_meter()
         else:
@@ -1037,7 +1242,6 @@ class OnboardingDialog(QDialog):
             self.stack.setCurrentIndex(2)
             self._update_step_ui()
             return
-        # Save onboarding choices
         self._stop_mic_meter()
         self.config.user_name = self.user_name_edit.text().strip() or DEVELOPER_NAME
         self.config.reply_language = self.reply_lang_combo.currentText()
@@ -1046,7 +1250,7 @@ class OnboardingDialog(QDialog):
             if p.get("id") == pid:
                 p["base_url"] = self.ob_base_url.text().strip().rstrip("/")
                 p["api_key"] = self.ob_api_key.text().strip()
-                p["primary_model"] = self.ob_model.currentText().strip()
+                p["primary_model"] = self.ob_model_edit.text().strip()
                 p["enabled"] = True
         self.config.set_active_provider(pid)
         vkey = self.ob_voice_combo.currentData()
@@ -1069,18 +1273,8 @@ class OnboardingDialog(QDialog):
         super().closeEvent(event)
 
 
-def _open_uri(uri: str) -> None:
-    try:
-        if sys.platform == "win32":
-            os.startfile(uri)  # type: ignore[attr-defined]
-        else:
-            webbrowser.open(uri)
-    except Exception as exc:
-        log.warning("Could not open %s: %s", uri, exc)
-
-
 class LumasMarkSetupWindow(QWidget):
-    """Full Lumas Mark Control Center & Setup Dashboard matching d0x-dev/Lumas UI."""
+    """Pure Apple monochrome Lumas Mark Settings & Control Center."""
 
     settings_saved = pyqtSignal()
     show_bubble_requested = pyqtSignal()
@@ -1119,14 +1313,14 @@ class LumasMarkSetupWindow(QWidget):
         self.setWindowTitle(f"{APP_NAME} — Setup & Settings")
         self.setWindowIcon(_load_app_icon())
         self.resize(1120, 740)
-        self.setMinimumSize(880, 600)
-        self.setStyleSheet(LUMAS_QSS)
+        self.setMinimumSize(900, 620)
+        self.setStyleSheet(APPLE_QSS)
 
         self._sigs = _AsyncSignals()
         self._sigs.models_loaded.connect(self._on_models_loaded)
         self._sigs.test_done.connect(self._on_test_done)
         self._sigs.mic_level.connect(self._on_mic_level)
-        self._sigs.preview_finished.connect(self._on_preview_finished)
+        self._sigs.preview_status.connect(self._on_preview_status)
 
         self._nav_buttons: Dict[str, QPushButton] = {}
         self._provider_filter = "all"
@@ -1137,6 +1331,8 @@ class LumasMarkSetupWindow(QWidget):
         self._ds_toggles: Dict[str, ToggleSwitch] = {}
         self._ds_status_lbls: Dict[str, QLabel] = {}
         self._pages: Dict[str, QWidget] = {}
+        self._auto_fetched_pids: set[str] = set()
+        self._all_fetched_models: List[str] = []
 
         self._build_shell()
         self._select_page("overview")
@@ -1159,10 +1355,10 @@ class LumasMarkSetupWindow(QWidget):
         hl.addWidget(icon_lbl)
 
         title = QLabel(APP_NAME)
-        title.setStyleSheet(f"font-size: 16px; font-weight: 650; color: {PALETTE['text']};")
+        title.setStyleSheet(f"font-size: 16px; font-weight: 650; color: {PALETTE['white']};")
         hl.addWidget(title)
 
-        hl.addWidget(_badge_label(f"{MODEL_NAME}"))
+        hl.addWidget(_badge_label(MODEL_NAME), 0, Qt.AlignmentFlag.AlignVCenter)
         hl.addStretch(1)
 
         self.search_edit = QLineEdit()
@@ -1172,40 +1368,55 @@ class LumasMarkSetupWindow(QWidget):
         hl.addWidget(self.search_edit)
         root.addWidget(header)
 
-        # Body: left rail + right stacked pages
+        # Body: scrollable left rail + right pages
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
 
         rail = QFrame()
         rail.setObjectName("SideRail")
-        rail.setFixedWidth(238)
-        rl = QVBoxLayout(rail)
-        rl.setContentsMargins(10, 14, 10, 12)
-        rl.setSpacing(3)
+        rail.setFixedWidth(244)
+        rail_outer = QVBoxLayout(rail)
+        rail_outer.setContentsMargins(0, 0, 0, 0)
+        rail_outer.setSpacing(0)
+
+        nav_inner = QWidget()
+        nav_inner.setStyleSheet("background: transparent;")
+        rl = QVBoxLayout(nav_inner)
+        rl.setContentsMargins(10, 12, 10, 8)
+        rl.setSpacing(2)
 
         last_group = ""
         for group, page_id, label in self.NAV_ITEMS:
             if group != last_group:
                 if last_group:
-                    rl.addSpacing(10)
-                g_lbl = QLabel(group)
+                    rl.addSpacing(8)
+                g_lbl = QLabel(group.upper())
                 g_lbl.setStyleSheet(
-                    f"color: {PALETTE['muted']}; font-size: 11.5px; font-weight: 600; padding: 2px 10px;"
+                    f"color: {PALETTE['dim']}; font-size: 10.5px; font-weight: 700; "
+                    f"letter-spacing: 0.6px; padding: 3px 10px 2px 10px;"
                 )
                 rl.addWidget(g_lbl)
                 last_group = group
-            btn = QPushButton(label)
+            btn = QPushButton(_esc_amp(label))
             btn.setObjectName("NavItem")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _c, pid=page_id: self._select_page(pid))
             rl.addWidget(btn)
             self._nav_buttons[page_id] = btn
-
         rl.addStretch(1)
-        dev_lbl = QLabel(f"Built by {DEVELOPER_NAME}\nv{APP_VERSION}")
-        dev_lbl.setStyleSheet(f"color: {PALETTE['muted']}; font-size: 11px; padding: 6px 10px;")
-        rl.addWidget(dev_lbl)
+
+        rail_scroll = _wrap_scroll(nav_inner)
+        rail_outer.addWidget(rail_scroll, 1)
+
+        rail_footer = QFrame()
+        rail_footer.setStyleSheet(f"background: transparent; border-top: 1px solid {PALETTE['line']};")
+        rfl = QVBoxLayout(rail_footer)
+        rfl.setContentsMargins(16, 10, 16, 10)
+        dev_lbl = QLabel(f"Built by {DEVELOPER_NAME}  ·  v{APP_VERSION}")
+        dev_lbl.setStyleSheet(f"color: {PALETTE['muted']}; font-size: 11px;")
+        rfl.addWidget(dev_lbl)
+        rail_outer.addWidget(rail_footer)
         body.addWidget(rail)
 
         self.stack = QStackedWidget()
@@ -1239,7 +1450,7 @@ class LumasMarkSetupWindow(QWidget):
         fl.setContentsMargins(20, 0, 20, 0)
         fl.setSpacing(10)
 
-        self.footer_status = QLabel("Ready — changes apply immediately when saved.")
+        self.footer_status = QLabel("Ready — changes apply live when saved.")
         self.footer_status.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']};")
         fl.addWidget(self.footer_status, 1)
 
@@ -1247,7 +1458,7 @@ class LumasMarkSetupWindow(QWidget):
         show_bubble_btn.clicked.connect(self.show_bubble_requested.emit)
         fl.addWidget(show_bubble_btn)
 
-        save_btn = QPushButton("Save & Apply")
+        save_btn = QPushButton(_esc_amp("Save & Apply"))
         save_btn.setObjectName("PrimaryBtn")
         save_btn.clicked.connect(self.save_and_apply)
         fl.addWidget(save_btn)
@@ -1270,6 +1481,14 @@ class LumasMarkSetupWindow(QWidget):
             self._refresh_overview_cards()
         elif page_id == "models":
             self._refresh_models_provider_combo()
+            p = self._current_models_provider()
+            if p:
+                pid = str(p.get("id") or "")
+                base = str(p.get("base_url") or "").lower()
+                can_auto = bool(str(p.get("api_key") or "").strip()) or any(h in base for h in ("localhost", "127.0.0.1"))
+                if can_auto and pid not in self._auto_fetched_pids:
+                    self._auto_fetched_pids.add(pid)
+                    self._fetch_models_page()
 
     # ── Page 1: Overview ──────────────────────────────────────────────────
     def _build_overview_page(self) -> QWidget:
@@ -1277,41 +1496,42 @@ class LumasMarkSetupWindow(QWidget):
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(32, 26, 32, 28)
         lay.setSpacing(16)
-        lay.addWidget(_section_heading("Overview", f"Your local-first Windows voice assistant, built by {DEVELOPER_NAME}."))
+        lay.addWidget(_section_heading("Overview", f"Local-first Windows voice assistant, built by {DEVELOPER_NAME}."))
 
         self.ov_summary_grid = QHBoxLayout()
         self.ov_summary_grid.setSpacing(12)
         self.ov_cards: Dict[str, QLabel] = {}
         for key, label in [
-            ("user", "Active User"),
-            ("provider", "AI Provider"),
-            ("voice", "Default Voice"),
-            ("shazam", "Song Recognition"),
+            ("user", "ACTIVE USER"),
+            ("provider", "AI PROVIDER"),
+            ("voice", "DEFAULT VOICE"),
+            ("shazam", "SONG RECOGNITION"),
         ]:
             card, cl = _make_card()
             t = QLabel(label)
-            t.setStyleSheet(f"font-size: 11.5px; color: {PALETTE['muted']}; font-weight: 600;")
+            t.setStyleSheet(f"font-size: 10.5px; color: {PALETTE['muted']}; font-weight: 700; letter-spacing: 0.5px;")
             v = QLabel("—")
             v.setWordWrap(True)
-            v.setStyleSheet(f"font-size: 15px; color: {PALETTE['text']}; font-weight: 600;")
+            v.setStyleSheet(f"font-size: 14px; color: {PALETTE['white']}; font-weight: 600;")
             cl.addWidget(t)
             cl.addWidget(v)
+            cl.addStretch(1)
             self.ov_cards[key] = v
             self.ov_summary_grid.addWidget(card, 1)
         lay.addLayout(self.ov_summary_grid)
 
         qa_card, qal = _make_card()
         qh = QLabel("Quick Actions")
-        qh.setStyleSheet(f"font-size: 15px; font-weight: 600; color: {PALETTE['text']};")
+        qh.setStyleSheet(f"font-size: 15px; font-weight: 600; color: {PALETTE['white']};")
         qal.addWidget(qh)
         qrow = QHBoxLayout()
         qrow.setSpacing(8)
         for text, slot, obj in [
             ("Open Floating Bubble", self.show_bubble_requested.emit, "PrimaryBtn"),
-            ("▶ Test Voice", self._preview_current_voice, ""),
-            ("🎵 Identify Playing Song", self.identify_song_requested.emit, ""),
+            ("▸ Test Saved Voice", self._preview_saved_voice, ""),
+            ("♪ Identify Song", self.identify_song_requested.emit, ""),
             ("Clear Memory", self.clear_memory_requested.emit, ""),
-            ("Quit Lumas Mark", self.quit_requested.emit, "DangerBtn"),
+            ("Quit Lumas Mark", self.quit_requested.emit, "GhostDangerBtn"),
         ]:
             b = QPushButton(text)
             if obj:
@@ -1324,14 +1544,13 @@ class LumasMarkSetupWindow(QWidget):
 
         tips_card, tl = _make_card()
         th = QLabel("Tips & Shortcuts")
-        th.setStyleSheet(f"font-size: 15px; font-weight: 600; color: {PALETTE['text']};")
+        th.setStyleSheet(f"font-size: 15px; font-weight: 600; color: {PALETTE['white']};")
         tl.addWidget(th)
         tips = QLabel(
             "• Press Alt+L anywhere in Windows to toggle the floating bubble open or hidden.\n"
             "• Say \"Hi Lumas\", \"Lumas\", \"Anyone here\", \"Are you listening\", \"What up Lumas\", or \"How are you doing Lumas\".\n"
             "• While speaking, say \"Stop\", \"Listen\", \"Ruko\", or \"Suno\" to interrupt immediately.\n"
             "• Say \"Look and listen this song\" or \"Shazam this\" to identify playing music.\n"
-            "• Say \"Change voice\" to audition all 16 neural female voices out loud.\n"
             "• Ask about any GitHub repo or web fact — Lumas uses silent backend APIs without opening your browser."
         )
         tips.setWordWrap(True)
@@ -1347,8 +1566,9 @@ class LumasMarkSetupWindow(QWidget):
             (info["label"].split("—")[0].strip() for info in VOICE_PACKS.values() if info["id"] == self.config.voice),
             self.config.voice,
         )
+        mdl = str(p.get("primary_model") or "No model")
         self.ov_cards["user"].setText(self.config.user_name)
-        self.ov_cards["provider"].setText(f"{p.get('name', '—')}\n{(p.get('primary_model') or 'no model')[:30]}")
+        self.ov_cards["provider"].setText(f"{p.get('name', '—')}\n{mdl}")
         self.ov_cards["voice"].setText(v_short)
         self.ov_cards["shazam"].setText("Enabled" if self.config.enable_song_recognition else "Disabled")
 
@@ -1378,8 +1598,7 @@ class LumasMarkSetupWindow(QWidget):
         cl.addWidget(_make_setting_row("Reply Language Lock", "Lumas always replies in this language unless you ask her to switch.", self.prof_reply_lang))
         cl.addWidget(_make_divider())
 
-        dev_badge = _badge_label(DEVELOPER_NAME)
-        cl.addWidget(_make_setting_row("Developer / Creator", "Fixed creator credit for Lumas Mark.", dev_badge))
+        cl.addWidget(_make_setting_row("Developer / Creator", "Fixed creator credit for Lumas Mark.", _badge_label(DEVELOPER_NAME)))
         lay.addWidget(card)
         lay.addStretch(1)
         return _wrap_scroll(inner)
@@ -1423,7 +1642,7 @@ class LumasMarkSetupWindow(QWidget):
             if k == self.config.bubble_theme:
                 self.gen_theme.setCurrentIndex(self.gen_theme.count() - 1)
         self.gen_theme.setFixedWidth(220)
-        cl.addWidget(_make_setting_row("Caption Box Color Theme", "Choose plain solid black, Lumas charcoal, or midnight slate.", self.gen_theme))
+        cl.addWidget(_make_setting_row("Caption Box Color Theme", "Monochrome Apple finishes: Pure Black, Obsidian Silver, or Graphite.", self.gen_theme))
         cl.addWidget(_make_divider())
 
         self.gen_max_h = QSpinBox()
@@ -1439,13 +1658,13 @@ class LumasMarkSetupWindow(QWidget):
         lay.addStretch(1)
         return _wrap_scroll(inner)
 
-    # ── Page 4: AI Providers (d0x-dev/Lumas style) ────────────────────────
+    # ── Page 4: AI Providers ──────────────────────────────────────────────
     def _build_providers_page(self) -> QWidget:
         inner = QWidget()
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(32, 26, 32, 28)
         lay.setSpacing(14)
-        lay.addWidget(_section_heading("AI Providers", "Connect cloud APIs or local OpenAI-compatible servers. Click Configure to set Base URL, API key, headers & models."))
+        lay.addWidget(_section_heading("AI Providers", "Connect cloud APIs or local OpenAI-compatible servers. Click Configure to edit Base URL, key & model list."))
 
         top = QHBoxLayout()
         top.setSpacing(8)
@@ -1503,18 +1722,18 @@ class LumasMarkSetupWindow(QWidget):
             _cl.addLayout(row)
 
             info = QVBoxLayout()
-            info.setSpacing(2)
+            info.setSpacing(3)
             trow = QHBoxLayout()
             trow.setSpacing(8)
             nm = QLabel(str(prov.get("name") or prov.get("id")))
-            nm.setStyleSheet(f"font-size: 15px; font-weight: 600; color: {PALETTE['text']};")
+            nm.setStyleSheet(f"font-size: 15px; font-weight: 600; color: {PALETTE['white']};")
             trow.addWidget(nm)
             if is_active:
-                trow.addWidget(_badge_label("ACTIVE", PALETTE["accent_ink"], PALETTE["accent"]))
+                trow.addWidget(_badge_label("ACTIVE", inverted=True))
             elif has_key:
-                trow.addWidget(_badge_label("Key saved", PALETTE["success"], "#203028"))
+                trow.addWidget(_badge_label("Key Saved"))
             elif is_local:
-                trow.addWidget(_badge_label("Local", PALETTE["secondary"], PALETTE["control"]))
+                trow.addWidget(_badge_label("Local"))
             trow.addStretch(1)
             info.addLayout(trow)
 
@@ -1534,7 +1753,7 @@ class LumasMarkSetupWindow(QWidget):
 
             if str(prov.get("id", "")).startswith("custom-"):
                 rm_btn = QPushButton("Remove")
-                rm_btn.setObjectName("DangerBtn")
+                rm_btn.setObjectName("GhostDangerBtn")
                 rm_btn.clicked.connect(lambda _c, pid=prov["id"]: self._remove_provider(pid))
                 row.addWidget(rm_btn)
 
@@ -1574,13 +1793,13 @@ class LumasMarkSetupWindow(QWidget):
             self._draft_active_pid = self._draft_providers[0]["id"]
         self._render_providers()
 
-    # ── Page 5: Models Discovery & Selection ──────────────────────────────
+    # ── Page 5: Models Discovery & Click-to-Select List ───────────────────
     def _build_models_page(self) -> QWidget:
         inner = QWidget()
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(32, 26, 32, 28)
         lay.setSpacing(14)
-        lay.addWidget(_section_heading("Models", "List all live available models from any configured provider and pick your primary + fallbacks."))
+        lay.addWidget(_section_heading("Models", "All available models load directly into the list — click any model to select without typing."))
 
         card, cl = _make_card()
         prow = QHBoxLayout()
@@ -1588,53 +1807,51 @@ class LumasMarkSetupWindow(QWidget):
         self.mod_prov_combo = QComboBox()
         self.mod_prov_combo.currentIndexChanged.connect(self._on_models_provider_changed)
         prow.addWidget(self.mod_prov_combo, 1)
-        self.mod_fetch_btn = QPushButton("List Available Models")
+        self.mod_fetch_btn = QPushButton("List All Models")
         self.mod_fetch_btn.setObjectName("PrimaryBtn")
         self.mod_fetch_btn.clicked.connect(self._fetch_models_page)
         prow.addWidget(self.mod_fetch_btn)
         cl.addLayout(prow)
 
         self.mod_search = QLineEdit()
-        self.mod_search.setPlaceholderText("Search models (e.g. nemotron, gpt-4o, gemini, llama)...")
+        self.mod_search.setPlaceholderText("Filter models (e.g. nemotron, gemma, llama, gpt, gemini)...")
         self.mod_search.textChanged.connect(self._filter_models_list)
         cl.addWidget(self.mod_search)
 
         self.mod_list = QListWidget()
-        self.mod_list.setMinimumHeight(250)
-        self.mod_list.itemDoubleClicked.connect(lambda _it: self._set_selected_as_primary())
+        self.mod_list.setMinimumHeight(290)
+        # Single-click immediately selects the model as Primary — zero typing required!
+        self.mod_list.itemClicked.connect(self._on_model_item_clicked)
         cl.addWidget(self.mod_list)
 
         arow = QHBoxLayout()
-        set_p = QPushButton("Set as Primary Model")
-        set_p.setObjectName("PrimaryBtn")
-        set_p.clicked.connect(self._set_selected_as_primary)
-        arow.addWidget(set_p)
-        add_fb = QPushButton("Add to Fallbacks")
+        add_fb = QPushButton("Add Selected to Fallbacks")
         add_fb.clicked.connect(self._add_selected_as_fallback)
         arow.addWidget(add_fb)
         clr_fb = QPushButton("Clear Fallbacks")
-        clr_fb.clicked.connect(lambda: self.mod_fallbacks_edit.clear())
+        clr_fb.clicked.connect(lambda: (self.mod_fallbacks_edit.clear(), self._sync_model_edits_to_draft()))
         arow.addWidget(clr_fb)
         arow.addStretch(1)
+        self.mod_count_badge = _badge_label("0 models")
+        arow.addWidget(self.mod_count_badge)
         cl.addLayout(arow)
 
         cl.addWidget(_make_divider())
         form = QFormLayout()
         self.mod_primary_edit = QLineEdit()
         self.mod_primary_edit.textEdited.connect(self._sync_model_edits_to_draft)
-        form.addRow("Primary Model ID:", self.mod_primary_edit)
+        form.addRow("Primary Model:", self.mod_primary_edit)
         self.mod_fallbacks_edit = QLineEdit()
         self.mod_fallbacks_edit.textEdited.connect(self._sync_model_edits_to_draft)
         form.addRow("Fallback Models:", self.mod_fallbacks_edit)
         cl.addLayout(form)
 
-        self.mod_status = QLabel("Click 'List Available Models' to query GET {base_url}/models live.")
+        self.mod_status = QLabel("Models load automatically when opening this tab, or click 'List All Models'.")
         self.mod_status.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']};")
         cl.addWidget(self.mod_status)
 
         lay.addWidget(card)
         lay.addStretch(1)
-        self._all_fetched_models: List[str] = []
         self._refresh_models_provider_combo()
         return _wrap_scroll(inner)
 
@@ -1679,7 +1896,7 @@ class LumasMarkSetupWindow(QWidget):
         key = str(p.get("api_key") or "")
         hdrs = p.get("custom_headers") or {}
         self.mod_fetch_btn.setEnabled(False)
-        self.mod_status.setText(f"Listing models from {base}...")
+        self.mod_status.setText(f"Loading all models from {base}...")
 
         def _work() -> None:
             try:
@@ -1690,31 +1907,39 @@ class LumasMarkSetupWindow(QWidget):
 
         threading.Thread(target=_work, daemon=True).start()
 
-    def _on_models_loaded(self, pid: str, models: list, err: str) -> None:
+    def _on_models_loaded(self, _pid: str, models: list, err: str) -> None:
         self.mod_fetch_btn.setEnabled(True)
         if err:
-            self.mod_status.setText(f"Error: {err}")
-            self.mod_status.setStyleSheet(f"font-size: 12px; color: {PALETTE['danger']};")
+            self.mod_status.setText(f"Could not load models: {err}")
+            self.mod_status.setStyleSheet(f"font-size: 12px; color: {PALETTE['secondary']};")
             return
         self._all_fetched_models = list(models)
         self._filter_models_list(self.mod_search.text())
-        self.mod_status.setText(f"Loaded {len(models)} live models.")
-        self.mod_status.setStyleSheet(f"font-size: 12px; color: {PALETTE['success']};")
+        self.mod_count_badge.setText(f"{len(models)} models")
+        self.mod_status.setText(f"Showing {len(models)} live models — click any model to set it as Primary.")
+        self.mod_status.setStyleSheet(f"font-size: 12px; color: {PALETTE['white']};")
 
     def _filter_models_list(self, q: str) -> None:
         ql = q.strip().lower()
+        cur = self.mod_primary_edit.text().strip()
         self.mod_list.clear()
+        shown = 0
         for m in self._all_fetched_models:
             if not ql or ql in m.lower():
-                self.mod_list.addItem(QListWidgetItem(m))
+                item = QListWidgetItem(m)
+                self.mod_list.addItem(item)
+                if m == cur:
+                    self.mod_list.setCurrentItem(item)
+                shown += 1
+        if hasattr(self, "mod_count_badge") and self._all_fetched_models:
+            self.mod_count_badge.setText(f"{shown}/{len(self._all_fetched_models)} models")
 
-    def _set_selected_as_primary(self) -> None:
-        it = self.mod_list.currentItem()
-        if not it:
-            return
-        self.mod_primary_edit.setText(it.text())
+    def _on_model_item_clicked(self, item: QListWidgetItem) -> None:
+        self.mod_primary_edit.setText(item.text())
         self._sync_model_edits_to_draft()
         self._render_providers()
+        self.mod_status.setText(f"Selected: {item.text()} — click Save & Apply to save.")
+        self.mod_status.setStyleSheet(f"font-size: 12px; color: {PALETTE['white']};")
 
     def _add_selected_as_fallback(self) -> None:
         it = self.mod_list.currentItem()
@@ -1748,14 +1973,14 @@ class LumasMarkSetupWindow(QWidget):
         cl.addWidget(_make_divider())
 
         clr_btn = QPushButton("Clear Conversation Memory")
-        clr_btn.setObjectName("DangerBtn")
+        clr_btn.setObjectName("GhostDangerBtn")
         clr_btn.clicked.connect(self.clear_memory_requested.emit)
         cl.addWidget(_make_setting_row("Reset Active Memory", "Erase the current chat context immediately.", clr_btn))
         lay.addWidget(card)
 
         inst_card, il = _make_card()
         ih = QLabel("Custom System Instructions")
-        ih.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {PALETTE['text']};")
+        ih.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {PALETTE['white']};")
         il.addWidget(ih)
         self.mem_instructions = QPlainTextEdit(self.config.custom_instructions)
         self.mem_instructions.setPlaceholderText("Optional extra rules, tone, preferences, or context for Lumas...")
@@ -1771,7 +1996,7 @@ class LumasMarkSetupWindow(QWidget):
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(32, 26, 32, 28)
         lay.setSpacing(14)
-        lay.addWidget(_section_heading("Voice & Live Preview", "Choose from all 16 neural female voices and audition right inside the app."))
+        lay.addWidget(_section_heading("Voice & Live Preview", "All 19 neural female voices across accents — exact voice preview with instant cancellation."))
 
         card, cl = _make_card()
         vrow = QHBoxLayout()
@@ -1780,21 +2005,27 @@ class LumasMarkSetupWindow(QWidget):
             self.voice_combo.addItem(info["label"], k)
             if info["id"] == self.config.voice:
                 self.voice_combo.setCurrentIndex(self.voice_combo.count() - 1)
+        self.voice_combo.currentIndexChanged.connect(self._on_voice_combo_changed)
         vrow.addWidget(self.voice_combo, 1)
-        self.v_prev_btn = QPushButton("▶ Preview Voice")
+
+        self.v_prev_btn = QPushButton("▸ Preview Voice")
         self.v_prev_btn.setObjectName("PrimaryBtn")
         self.v_prev_btn.clicked.connect(self._preview_current_voice)
         vrow.addWidget(self.v_prev_btn)
+
         stop_btn = QPushButton("■ Stop")
-        stop_btn.clicked.connect(lambda: self.tts and self.tts.stop())
+        stop_btn.clicked.connect(lambda: (self.tts and self.tts.stop(), self.v_status_lbl.setText("Stopped.")))
         vrow.addWidget(stop_btn)
         cl.addLayout(vrow)
 
-        self.v_sample_edit = QLineEdit(
-            f"Hi {self.config.user_name}, take your time — I'm right here whenever you need me."
-        )
-        self.v_sample_edit.setPlaceholderText("Type any preview sentence...")
+        self.v_sample_edit = QLineEdit(_voice_sample_for(self.voice_combo.currentData(), self.config.user_name))
+        self.v_sample_edit.setPlaceholderText("Type any custom preview sentence...")
         cl.addWidget(self.v_sample_edit)
+
+        self.v_status_lbl = QLabel("Switch voices and click Preview — each voice plays its true audio with no silent fallback.")
+        self.v_status_lbl.setWordWrap(True)
+        self.v_status_lbl.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']};")
+        cl.addWidget(self.v_status_lbl)
         cl.addWidget(_make_divider())
 
         # Speaking rate
@@ -1836,7 +2067,7 @@ class LumasMarkSetupWindow(QWidget):
         self.v_phrase_pause.setSuffix(" ms")
         self.v_phrase_pause.setValue(int(self.config.phrase_pause_ms))
         self.v_phrase_pause.setFixedWidth(120)
-        cl.addWidget(_make_setting_row("Pause Between Phrases", "Subtle breathing pause after commas (default 260 ms).", self.v_phrase_pause))
+        cl.addWidget(_make_setting_row("Pause Between Phrases", "Subtle breathing pause after commas (default 220 ms).", self.v_phrase_pause))
         cl.addWidget(_make_divider())
 
         self.v_sent_pause = QSpinBox()
@@ -1844,14 +2075,23 @@ class LumasMarkSetupWindow(QWidget):
         self.v_sent_pause.setSuffix(" ms")
         self.v_sent_pause.setValue(int(self.config.sentence_pause_ms))
         self.v_sent_pause.setFixedWidth(120)
-        cl.addWidget(_make_setting_row("Pause Between Sentences", "Natural pause after completed sentences (default 420 ms).", self.v_sent_pause))
+        cl.addWidget(_make_setting_row("Pause Between Sentences", "Natural pause after completed sentences (default 360 ms).", self.v_sent_pause))
         cl.addWidget(_make_divider())
 
         self.v_autoroute_sw = ToggleSwitch(self.config.auto_route_indic_voice)
-        cl.addWidget(_make_setting_row("Auto-Route Hindi / Urdu Script", "Automatically pick Swara / Uzma for Devanagari or Urdu text when needed.", self.v_autoroute_sw))
+        cl.addWidget(_make_setting_row("Auto-Route Hindi / Urdu Script", "Automatically pick Swara / Uzma for Devanagari or Urdu text during live replies.", self.v_autoroute_sw))
         lay.addWidget(card)
         lay.addStretch(1)
         return _wrap_scroll(inner)
+
+    def _on_voice_combo_changed(self, _idx: int) -> None:
+        key = self.voice_combo.currentData()
+        info = VOICE_PACKS.get(key)
+        if not info:
+            return
+        self.v_sample_edit.setText(_voice_sample_for(key, self.config.user_name))
+        self.v_rate_slider.setValue(self._parse_signed_int(info["rate"], 0))
+        self.v_pitch_slider.setValue(self._parse_signed_int(info["pitch"], 0))
 
     @staticmethod
     def _parse_signed_int(raw: str, default: int) -> int:
@@ -1861,29 +2101,58 @@ class LumasMarkSetupWindow(QWidget):
         except Exception:
             return default
 
-    def _preview_current_voice(self) -> None:
+    def _preview_saved_voice(self) -> None:
+        """Overview quick action: preview the CURRENT saved voice immediately."""
         if not self.tts:
             return
-        key = self.voice_combo.currentData() if hasattr(self, "voice_combo") else None
-        info = VOICE_PACKS.get(key) if key else None
-        vid = info["id"] if info else self.config.voice
-        rate = f"{self.v_rate_slider.value():+d}%" if hasattr(self, "v_rate_slider") else self.config.voice_rate
-        pitch = f"{self.v_pitch_slider.value():+d}Hz" if hasattr(self, "v_pitch_slider") else self.config.voice_pitch
-        sample = self.v_sample_edit.text().strip() if hasattr(self, "v_sample_edit") else f"Hi {self.config.user_name}, I'm ready!"
-        self.v_prev_btn.setEnabled(False)
-        self.tts.stop()
+        key = next((k for k, v in VOICE_PACKS.items() if v["id"] == self.config.voice), None)
+        sample = _voice_sample_for(key, self.config.user_name)
+        vid = self.config.voice
+        rate = self.config.voice_rate
+        pitch = self.config.voice_pitch
 
         def _work() -> None:
-            try:
-                self.tts.speak(sample, voice_override=vid, rate_override=rate, pitch_override=pitch)
-            finally:
-                self._sigs.preview_finished.emit()
+            self.tts.speak(
+                sample, voice_override=vid, rate_override=rate, pitch_override=pitch, allow_fallback=False
+            )
 
         threading.Thread(target=_work, daemon=True).start()
 
-    def _on_preview_finished(self) -> None:
-        if hasattr(self, "v_prev_btn"):
-            self.v_prev_btn.setEnabled(True)
+    def _preview_current_voice(self) -> None:
+        """Voice page preview: plays exact selected voice & instantly cancels any older preview."""
+        if not self.tts:
+            return
+        key = self.voice_combo.currentData()
+        info = VOICE_PACKS.get(key)
+        vid = info["id"] if info else self.config.voice
+        short_name = info["label"].split("—")[0].strip() if info else vid
+        rate = f"{self.v_rate_slider.value():+d}%"
+        pitch = f"{self.v_pitch_slider.value():+d}Hz"
+        sample = self.v_sample_edit.text().strip() or _voice_sample_for(key, self.config.user_name)
+        self.v_status_lbl.setText(f"Loading {short_name} ({vid})...")
+        self.v_status_lbl.setStyleSheet(f"font-size: 12px; color: {PALETTE['secondary']};")
+
+        def _work() -> None:
+            err_box: List[str] = []
+            self.tts.speak(
+                sample,
+                voice_override=vid,
+                rate_override=rate,
+                pitch_override=pitch,
+                allow_fallback=False,
+                on_error=lambda e: err_box.append(e),
+            )
+            if err_box:
+                self._sigs.preview_status.emit("voice", err_box[0], True)
+            else:
+                self._sigs.preview_status.emit("voice", f"Played {short_name} ({vid}).", True)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _on_preview_status(self, target: str, msg: str, _done: bool) -> None:
+        if target == "voice" and hasattr(self, "v_status_lbl"):
+            self.v_status_lbl.setText(msg)
+            self.v_status_lbl.setStyleSheet(f"font-size: 12px; color: {PALETTE['white'] if msg.startswith('Played') else PALETTE['secondary']};")
 
     # ── Page 8: Wake Words & Listening ────────────────────────────────────
     def _build_listening_page(self) -> QWidget:
@@ -1891,7 +2160,7 @@ class LumasMarkSetupWindow(QWidget):
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(32, 26, 32, 28)
         lay.setSpacing(14)
-        lay.addWidget(_section_heading("Wake Words & Listening", "Hands-free activation, live speech recognition accuracy, and barge-in sensitivity."))
+        lay.addWidget(_section_heading("Wake Words & Listening", "Hands-free activation, live transcription accuracy, and barge-in sensitivity."))
 
         card, cl = _make_card()
         self.lis_wake_sw = ToggleSwitch(self.config.enable_wake_word)
@@ -1932,15 +2201,14 @@ class LumasMarkSetupWindow(QWidget):
 
         cw_card, cwl = _make_card()
         cwh = QLabel("Custom Wake Words (one per line)")
-        cwh.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {PALETTE['text']};")
+        cwh.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {PALETTE['white']};")
         cwl.addWidget(cwh)
         self.lis_custom_wake = QPlainTextEdit("\n".join(self.config.custom_wake_words))
         self.lis_custom_wake.setPlaceholderText("e.g.\nhey assistant\nyo buddy")
         self.lis_custom_wake.setFixedHeight(90)
         cwl.addWidget(self.lis_custom_wake)
         built_in = QLabel(
-            f"Built-in: {len(WAKE_PHRASES)} activation phrases (Lumas, Hey Lumas, Anyone here, Are you listening, What up Lumas, How are you doing Lumas, Wake up, Good morning/evening...) "
-            f"and {len(SLEEP_PHRASES)} sleep phrases."
+            f"Built-in: {len(WAKE_PHRASES)} activation phrases and {len(SLEEP_PHRASES)} sleep phrases."
         )
         built_in.setWordWrap(True)
         built_in.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']};")
@@ -1965,7 +2233,7 @@ class LumasMarkSetupWindow(QWidget):
         self.mus_device_combo = QComboBox()
         self.mus_device_combo.addItem("Auto (Stereo Mix + Microphone)", "auto")
         for idx, name in list_input_devices():
-            tag = " ★ Stereo Mix" if "stereo mix" in name.lower() else ""
+            tag = "  ★ Stereo Mix" if "stereo mix" in name.lower() else ""
             self.mus_device_combo.addItem(f"[{idx}] {name}{tag}", name)
         cur_dev = self.config.audio_input_device
         found_i = self.mus_device_combo.findData(cur_dev)
@@ -1984,7 +2252,7 @@ class LumasMarkSetupWindow(QWidget):
         cl.addWidget(_make_setting_row("Initial Listen Window", "Progressive fingerprinting starts here and extends if needed.", self.mus_dur_spin))
         cl.addWidget(_make_divider())
 
-        test_btn = QPushButton("🎵 Listen & Identify Playing Song Now")
+        test_btn = QPushButton("♪ Listen & Identify Song".replace("&", "&&"))
         test_btn.setObjectName("PrimaryBtn")
         test_btn.clicked.connect(self.identify_song_requested.emit)
         cl.addWidget(_make_setting_row("Live Test", "Opens the bubble and fingerprints currently playing music.", test_btn))
@@ -1998,12 +2266,11 @@ class LumasMarkSetupWindow(QWidget):
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(32, 26, 32, 28)
         lay.setSpacing(14)
-        lay.addWidget(_section_heading("Data Sources & APIs", "Pre-added silent backend APIs used for live facts, repos, weather & search without opening your browser."))
+        lay.addWidget(_section_heading("Data Sources & APIs", "Pre-added silent backend APIs used for live facts, repos, weather & search without opening Chrome."))
 
-        # Built-in APIs
         built_card, bcl = _make_card()
         bh = QLabel("Built-in Pre-Added Data Sources")
-        bh.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {PALETTE['text']};")
+        bh.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {PALETTE['white']};")
         bcl.addWidget(bh)
 
         for i, (sid, meta) in enumerate(DEFAULT_DATA_SOURCES.items()):
@@ -2026,19 +2293,17 @@ class LumasMarkSetupWindow(QWidget):
             bcl.addWidget(_make_setting_row(meta["name"], f"{meta['description']}\n{meta['endpoint']}", ctrl))
         lay.addWidget(built_card)
 
-        # Optional GitHub token
         gh_card, ghl = _make_card()
         self.ds_gh_token = QLineEdit(self.config.github_token)
         self.ds_gh_token.setEchoMode(QLineEdit.EchoMode.Password)
-        self.ds_gh_token.setPlaceholderText("ghp_... (optional — raises GitHub API limit to 5,000 req/hr)")
+        self.ds_gh_token.setPlaceholderText("ghp_... (optional — raises GitHub API limit)")
         self.ds_gh_token.setFixedWidth(300)
         ghl.addWidget(_make_setting_row("GitHub Personal Access Token (Optional)", "Improves rate limits for repository & README lookups.", self.ds_gh_token))
         lay.addWidget(gh_card)
 
-        # Custom Data Sources
         cs_hdr = QHBoxLayout()
         ch = QLabel("Custom Data Source APIs")
-        ch.setStyleSheet(f"font-size: 15px; font-weight: 600; color: {PALETTE['text']};")
+        ch.setStyleSheet(f"font-size: 15px; font-weight: 600; color: {PALETTE['white']};")
         cs_hdr.addWidget(ch)
         cs_hdr.addStretch(1)
         add_cs = QPushButton("+ Add Custom API")
@@ -2069,7 +2334,7 @@ class LumasMarkSetupWindow(QWidget):
             row = QHBoxLayout()
             info = QVBoxLayout()
             nm = QLabel(str(cs.get("name", "Custom API")))
-            nm.setStyleSheet(f"font-weight: 600; color: {PALETTE['text']};")
+            nm.setStyleSheet(f"font-weight: 600; color: {PALETTE['white']};")
             ep = QLabel(str(cs.get("endpoint", "")))
             ep.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']};")
             info.addWidget(nm)
@@ -2082,7 +2347,7 @@ class LumasMarkSetupWindow(QWidget):
             tbtn.clicked.connect(lambda _c, c=cs, i=idx: self._test_ds(f"cs-{i}", str(c.get("endpoint", "")), str(c.get("api_key", ""))))
             row.addWidget(tbtn)
             rm = QPushButton("Remove")
-            rm.setObjectName("DangerBtn")
+            rm.setObjectName("GhostDangerBtn")
             rm.clicked.connect(lambda _c, i=idx: (self._draft_custom_sources.pop(i), self._render_custom_ds()))
             row.addWidget(rm)
             cl.addLayout(row)
@@ -2110,7 +2375,7 @@ class LumasMarkSetupWindow(QWidget):
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(32, 26, 32, 28)
         lay.setSpacing(14)
-        lay.addWidget(_section_heading("PC Control & Tools", "Enable or restrict which actions Lumas Mark is allowed to perform on your Windows PC."))
+        lay.addWidget(_section_heading("PC Control & Tools", "Enable or restrict what actions Lumas Mark can perform on Windows."))
 
         card, cl = _make_card()
         self.tool_pc_sw = ToggleSwitch(self.config.enable_pc_control)
@@ -2140,7 +2405,7 @@ class LumasMarkSetupWindow(QWidget):
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(32, 26, 32, 28)
         lay.setSpacing(14)
-        lay.addWidget(_section_heading("Permissions Center", "Check live microphone, system audio, Windows privacy, hotkey & network permissions."))
+        lay.addWidget(_section_heading("Permissions Center", "Check live microphone, system audio, privacy, hotkey & network permissions."))
 
         card, cl = _make_card()
         mic_ctrl = QWidget()
@@ -2166,16 +2431,16 @@ class LumasMarkSetupWindow(QWidget):
         sl = QHBoxLayout(st_ctrl)
         sl.setContentsMargins(0, 0, 0, 0)
         sl.setSpacing(8)
-        sl.addWidget(_badge_label("Detected" if has_stereo else "Mic fallback", PALETTE["success"] if has_stereo else PALETTE["warning"]))
+        sl.addWidget(_badge_label("Detected" if has_stereo else "Mic fallback", inverted=has_stereo))
         snd_btn = QPushButton("Open Sound Settings")
         snd_btn.clicked.connect(lambda: _open_uri("ms-settings:sound"))
         sl.addWidget(snd_btn)
         cl.addWidget(_make_setting_row("System Audio / Stereo Mix", "Used for clean Shazam song recognition without room noise.", st_ctrl))
         cl.addWidget(_make_divider())
 
-        cl.addWidget(_make_setting_row("Screen Capture & OCR", "Windows 10/11 OCR & mss screen capture.", _badge_label("Ready", PALETTE["success"])))
+        cl.addWidget(_make_setting_row("Screen Capture & OCR", "Windows 10/11 OCR & mss screen capture.", _badge_label("Ready", inverted=True)))
         cl.addWidget(_make_divider())
-        cl.addWidget(_make_setting_row("Global Hotkey", "Alt+L show/hide toggle registered via Win32 RegisterHotKey.", _badge_label("Alt + L", PALETTE["accent"])))
+        cl.addWidget(_make_setting_row("Global Hotkey", "Alt+L show/hide toggle registered via Win32 RegisterHotKey.", _badge_label("Alt + L")))
         cl.addWidget(_make_divider())
 
         net_ctrl = QWidget()
@@ -2241,7 +2506,7 @@ class LumasMarkSetupWindow(QWidget):
         threading.Thread(target=_work, daemon=True).start()
 
     def _on_test_done(self, key: str, ok: bool, msg: str) -> None:
-        color = PALETTE["success"] if ok else PALETTE["danger"]
+        color = PALETTE["white"] if ok else PALETTE["secondary"]
         if key == "net":
             self.perm_net_lbl.setText(msg)
             self.perm_net_lbl.setStyleSheet(f"font-size: 12px; color: {color};")
@@ -2263,20 +2528,18 @@ class LumasMarkSetupWindow(QWidget):
 
         card, cl = _make_card()
         m2 = QLabel(f"<b>{MODEL_NAME}</b> — Released {MODEL_RELEASE_DATE} (Current)")
-        m2.setStyleSheet(f"font-size: 15px; color: {PALETTE['accent']};")
+        m2.setStyleSheet(f"font-size: 15px; color: {PALETTE['white']};")
         cl.addWidget(m2)
         m2d = QLabel(
-            "• Salma & Noor natural conversational voice (0.95x speed, 260ms phrase & 420ms sentence pauses)\n"
-            "• 16 switchable neural female voices with live in-app preview & voice audition\n"
+            "• Apple-styled monochrome Black, White & Silver interface with animated pill toggles\n"
+            "• Low-latency warm-loop neural TTS with instant cancellation & exact voice preview (19 voices)\n"
+            "• Auto-loading clickable model lists across Onboarding, Provider Editor & Models page\n"
             "• English lock with on-demand Hindi / Hinglish / Urdu / Arabic switching\n"
-            "• Real-time partial transcription (en-IN + en-US fallback, 90Hz filter, 2.2s pause tolerance)\n"
-            "• Sensitive English & Hindi barge-in ('stop', 'listen', 'ruko', 'suno')\n"
-            "• Shazam song recognition via Stereo Mix & microphone\n"
-            "• 32 silent backend tools (GitHub REST API + README, Wikipedia, Bing RSS, Weather, Location, OCR, Win32)\n"
-            "• Full Lumas Mark setup UI with multi-provider AI endpoints, live model listing & permissions center"
+            "• Real-time partial transcription, sensitive English/Hindi barge-in & Shazam song recognition\n"
+            "• 32 silent backend tools (GitHub REST API + README, Wikipedia, Bing RSS, Weather, Location, OCR, Win32)"
         )
         m2d.setWordWrap(True)
-        m2d.setStyleSheet(f"font-size: 12.5px; color: {PALETTE['secondary']}; line-height: 1.5;")
+        m2d.setStyleSheet(f"font-size: 12.5px; color: {PALETTE['secondary']}; line-height: 1.55;")
         cl.addWidget(m2d)
         cl.addWidget(_make_divider())
 
@@ -2371,14 +2634,13 @@ class LumasMarkSetupWindow(QWidget):
             self.autostart_toggled.emit(want_auto)
 
         self._refresh_overview_cards()
-        self.footer_status.setText("Saved & applied live!")
-        self.footer_status.setStyleSheet(f"font-size: 12px; color: {PALETTE['success']};")
+        self.footer_status.setText("Saved & applied live.")
+        self.footer_status.setStyleSheet(f"font-size: 12px; color: {PALETTE['white']};")
         self.settings_saved.emit()
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._stop_mic_test()
         if self.tts:
             self.tts.stop()
-        # Hide rather than quitting the background voice assistant
         event.ignore()
         self.hide()

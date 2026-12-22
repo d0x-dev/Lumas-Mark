@@ -13,7 +13,7 @@ on:
       version:
         description: "Release version tag (used when create_release is true)"
         type: string
-        default: "2.0.0"
+        default: "2.1.0"
 
 permissions:
   contents: write
@@ -22,7 +22,7 @@ jobs:
   build-windows:
     runs-on: windows-latest
     env:
-      APP_VERSION: ${{ inputs.version || '2.0.0' }}
+      APP_VERSION: ${{ inputs.version || '2.1.0' }}
 
     steps:
       - name: Checkout repository
@@ -40,11 +40,56 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
-      - name: Ensure icon assets exist & syntax check
+      - name: Ensure icon assets exist, compile & verify UI + distinct voices
         shell: pwsh
         run: |
           python -m lumas.icon_gen
-          python -m py_compile main.py lumas\config.py lumas\ai_client.py lumas\extra_tools.py lumas\pc_control.py lumas\tts_engine.py lumas\voice_listener.py lumas\music_recognizer.py lumas\bubble_window.py lumas\setup_window.py lumas\assistant.py
+          python -m py_compile main.py lumas\config.py lumas\ai_client.py lumas\extra_tools.py lumas\pc_control.py lumas\tts_engine.py lumas\voice_listener.py lumas\music_recognizer.py lumas\bubble_window.py lumas\setup_window.py lumas\assistant.py lumas\icon_gen.py
+          $env:QT_QPA_PLATFORM = "offscreen"
+          @'
+          import asyncio, hashlib, edge_tts
+          from PyQt6.QtWidgets import QApplication
+          from lumas.config import LumasConfig, BUBBLE_THEMES, VOICE_PACKS
+          from lumas.bubble_window import LumasBubbleWindow
+          from lumas.setup_window import LumasMarkSetupWindow, OnboardingDialog, ProviderEditorDialog
+
+          # 1. Verify UI renders cleanly (Apple monochrome, escaped & labels, model lists)
+          cfg = LumasConfig()
+          app = QApplication([])
+          bw = LumasBubbleWindow()
+          for td in BUBBLE_THEMES.values():
+              bw.apply_appearance(td, max_height=260, always_on_top=True, assistant_name="Lumas")
+          ob = OnboardingDialog(cfg)
+          for i in range(3):
+              ob.stack.setCurrentIndex(i)
+              ob._update_step_ui()
+          ob._stop_mic_meter()
+          pe = ProviderEditorDialog(cfg.providers[0])
+          sw = LumasMarkSetupWindow(cfg)
+          for _g, pid, _lbl in sw.NAV_ITEMS:
+              sw._select_page(pid)
+          assert "&&" in sw._nav_buttons["profile"].text(), "Mnemonic & not escaped!"
+          print(f"UI OK: {len(sw.NAV_ITEMS)} pages, 3 onboarding steps, 3 monochrome themes, provider modal.")
+
+          # 2. Live check distinct Edge Neural voices with NO fallback
+          async def check_voices():
+              hashes = {}
+              for k, info in VOICE_PACKS.items():
+                  vid = info["id"]
+                  c = edge_tts.Communicate(text="Hello, this is a voice check.", voice=vid, rate=info["rate"], pitch=info["pitch"])
+                  buf = bytearray()
+                  async for ch in c.stream():
+                      if ch["type"] == "audio":
+                          buf.extend(ch["data"])
+                  h = hashlib.md5(buf).hexdigest()[:8]
+                  print(f"  {k:10} {vid:30} bytes={len(buf):6} md5={h}")
+                  assert len(buf) > 1000, f"Voice {vid} returned empty audio!"
+                  hashes[k] = h
+              assert len(set(hashes.values())) == len(VOICE_PACKS), "Duplicate voice audio detected!"
+              print(f"ALL {len(VOICE_PACKS)} VOICES VERIFIED DISTINCT!")
+
+          asyncio.run(check_voices())
+          '@ | python -
 
       - name: Build LumasMark.exe with PyInstaller
         shell: pwsh

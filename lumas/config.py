@@ -13,7 +13,7 @@ from typing import Any, Dict, List
 from dotenv import load_dotenv
 
 APP_NAME = "Lumas Mark"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 DEVELOPER_NAME = "Furqaan"
 MODEL_NAME = "Lumas Mark2"
 MODEL_RELEASE_DATE = "22 December 2026"
@@ -199,28 +199,28 @@ DEFAULT_DATA_SOURCES: Dict[str, Dict[str, Any]] = {
 
 BUBBLE_THEMES: Dict[str, Dict[str, str]] = {
     "solid_black": {
-        "label": "Plain Solid Black",
+        "label": "Pure Black",
         "bg": "#000000",
-        "border": "#2c2c2c",
-        "input_bg": "#111111",
-        "btn_bg": "#141414",
-        "btn_hover": "#242424",
+        "border": "#2c2c2e",
+        "input_bg": "#111113",
+        "btn_bg": "#161618",
+        "btn_hover": "#262628",
     },
-    "lumas_charcoal": {
-        "label": "Lumas Charcoal",
-        "bg": "#1e1e1d",
-        "border": "#343433",
-        "input_bg": "#262625",
-        "btn_bg": "#2e2e2d",
-        "btn_hover": "#383837",
+    "obsidian_silver": {
+        "label": "Obsidian Silver",
+        "bg": "#111113",
+        "border": "#3a3a3c",
+        "input_bg": "#1c1c1e",
+        "btn_bg": "#222224",
+        "btn_hover": "#323234",
     },
-    "midnight_slate": {
-        "label": "Midnight Slate",
-        "bg": "#0c111e",
-        "border": "#25314d",
-        "input_bg": "#151d30",
-        "btn_bg": "#172036",
-        "btn_hover": "#222f4d",
+    "graphite_dark": {
+        "label": "Graphite Dark",
+        "bg": "#1c1c1e",
+        "border": "#48484a",
+        "input_bg": "#242426",
+        "btn_bg": "#2c2c2e",
+        "btn_hover": "#3a3a3c",
     },
 }
 
@@ -250,96 +250,133 @@ VOICE_PACKS: Dict[str, Dict[str, str]] = {
         "label": "Salma — Egyptian Female (EN/AR/UR)",
         "rate": "-5%",
         "pitch": "+0Hz",
+        "sample": "Hello {name}, this is Salma, your Egyptian female voice.",
     },
     "noura": {
         "id": "ar-KW-NouraNeural",
-        "label": "Noura — Soft Arabic Female (EN/AR/UR)",
+        "label": "Noura — Gulf Arabic Female (EN/AR/UR)",
         "rate": "-5%",
         "pitch": "+0Hz",
+        "sample": "Hello {name}, I am Noura, speaking softly and clearly.",
     },
     "layla": {
         "id": "ar-LB-LaylaNeural",
-        "label": "Layla — Smooth Levantine (EN/AR/UR)",
+        "label": "Layla — Levantine Female (EN/AR/UR)",
         "rate": "-5%",
         "pitch": "+0Hz",
+        "sample": "Hi {name}, this is Layla, calm and ready whenever you need me.",
     },
     "noor": {
         "id": "en-US-AvaMultilingualNeural",
-        "label": "Noor — Warm ChatGPT-Style (EN/HI/UR)",
-        "rate": "-5%",
+        "label": "Noor — Warm Multilingual (EN/HI/UR)",
+        "rate": "-4%",
         "pitch": "+0Hz",
+        "sample": "Hi {name}, I am Noor. Take your time, I am listening.",
     },
     "noor_warm": {
         "id": "en-US-EmmaMultilingualNeural",
-        "label": "Noor Soft — Gentle & Warm (EN/HI/UR)",
-        "rate": "-5%",
+        "label": "Noor Soft — Gentle Multilingual (EN/HI/UR)",
+        "rate": "-4%",
         "pitch": "+0Hz",
+        "sample": "Hello {name}, this is Noor Soft, smooth and natural.",
     },
     "gul": {
         "id": "ur-IN-GulNeural",
-        "label": "Gul — Soft Urdu & English (India)",
-        "rate": "-5%",
+        "label": "Gul — Urdu & English (India)",
+        "rate": "-4%",
         "pitch": "+0Hz",
+        "sample": "Salam {name}, I am Gul, ready to help in Urdu or English.",
     },
     "siri_us": {
         "id": "en-US-AvaNeural",
-        "label": "Ava — Siri-Style Crisp (US)",
-        "rate": "+2%",
-        "pitch": "-1Hz",
+        "label": "Ava — Crisp Assistant (US)",
+        "rate": "+0%",
+        "pitch": "+0Hz",
+        "sample": "Hey {name}, I am Ava. How can I help today?",
     },
     "siri_au": {
         "id": "en-AU-NatashaNeural",
-        "label": "Natasha — Siri-Style Smooth (AU)",
-        "rate": "+2%",
+        "label": "Natasha — Smooth Australian (AU)",
+        "rate": "+0%",
         "pitch": "+0Hz",
-    },
-    "michelle": {
-        "id": "en-US-MichelleNeural",
-        "label": "Michelle — Calm Assistant (US)",
-        "rate": "+2%",
-        "pitch": "-1Hz",
-    },
-    "emma_fast": {
-        "id": "en-US-EmmaNeural",
-        "label": "Emma — Warm & Natural (US)",
-        "rate": "+2%",
-        "pitch": "+0Hz",
-    },
-    "aria": {
-        "id": "en-US-AriaNeural",
-        "label": "Aria — Cheerful Assistant (US)",
-        "rate": "+4%",
-        "pitch": "+1Hz",
+        "sample": "Hi {name}, Natasha here from Australia. What is the plan?",
     },
     "sonia": {
         "id": "en-GB-SoniaNeural",
-        "label": "Sonia — Crisp & Friendly (UK)",
-        "rate": "+2%",
-        "pitch": "+1Hz",
+        "label": "Sonia — Crisp British (UK)",
+        "rate": "+0%",
+        "pitch": "+0Hz",
+        "sample": "Hello {name}, this is Sonia, your British voice assistant.",
+    },
+    "libby": {
+        "id": "en-GB-LibbyNeural",
+        "label": "Libby — Warm British (UK)",
+        "rate": "+0%",
+        "pitch": "+0Hz",
+        "sample": "Hi there {name}, I am Libby. Lovely to speak with you.",
+    },
+    "emily": {
+        "id": "en-IE-EmilyNeural",
+        "label": "Emily — Gentle Irish (IE)",
+        "rate": "+0%",
+        "pitch": "+0Hz",
+        "sample": "Hello {name}, Emily speaking. Just let me know what you need.",
+    },
+    "clara": {
+        "id": "en-CA-ClaraNeural",
+        "label": "Clara — Clean Canadian (CA)",
+        "rate": "+0%",
+        "pitch": "+0Hz",
+        "sample": "Hey {name}, this is Clara. Everything is ready for you.",
     },
     "neerja": {
         "id": "en-IN-NeerjaExpressiveNeural",
         "label": "Neerja — Expressive (India)",
-        "rate": "+2%",
+        "rate": "+0%",
         "pitch": "+0Hz",
+        "sample": "Namaste {name}, I am Neerja, your Indian English assistant.",
     },
     "swara": {
         "id": "hi-IN-SwaraNeural",
         "label": "Swara — Hindi & Hinglish (India)",
-        "rate": "-3%",
+        "rate": "-2%",
         "pitch": "+0Hz",
+        "sample": "Namaste {name}, main Swara hoon, Hindi aur English ke liye ready.",
+    },
+    "michelle": {
+        "id": "en-US-MichelleNeural",
+        "label": "Michelle — Calm Studio (US)",
+        "rate": "+0%",
+        "pitch": "+0Hz",
+        "sample": "Hi {name}, this is Michelle. Clear, calm, and ready to assist.",
+    },
+    "emma_fast": {
+        "id": "en-US-EmmaNeural",
+        "label": "Emma — Bright Conversational (US)",
+        "rate": "+2%",
+        "pitch": "+0Hz",
+        "sample": "Hey {name}, I am Emma! What should we work on?",
+    },
+    "aria": {
+        "id": "en-US-AriaNeural",
+        "label": "Aria — Energetic Assistant (US)",
+        "rate": "+3%",
+        "pitch": "+1Hz",
+        "sample": "Hi {name}! I am Aria, happy to help with anything.",
     },
     "jenny": {
         "id": "en-US-JennyNeural",
-        "label": "Jenny — Soft & Calm (US)",
-        "rate": "+2%",
-        "pitch": "+1Hz",
+        "label": "Jenny — Soft & Friendly (US)",
+        "rate": "+0%",
+        "pitch": "+0Hz",
+        "sample": "Hi {name}, I am Jenny. Whenever you are ready, just talk.",
     },
     "ana": {
         "id": "en-US-AnaNeural",
-        "label": "Ana — Cute & Youthful Girl (US)",
-        "rate": "+4%",
+        "label": "Ana — Light & Youthful (US)",
+        "rate": "+2%",
         "pitch": "+0Hz",
+        "sample": "Hey {name}, I am Ana! Let's get things done.",
     },
 }
 
@@ -838,6 +875,8 @@ class LumasConfig:
                 if key in {"voice", "assistant_name", "user_name", "reply_language", "speech_language"} and not val.strip():
                     continue
                 setattr(self, key, val)
+        if self.bubble_theme not in BUBBLE_THEMES:
+            self.bubble_theme = "solid_black"
 
         for key in (
             "phrase_pause_ms", "sentence_pause_ms", "max_history_turns", "bubble_max_height",

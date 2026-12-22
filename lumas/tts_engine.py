@@ -1,22 +1,21 @@
-"""Noor-style natural conversational neural TTS engine (Edge Neural TTS, not Windows SAPI).
+"""Low-latency neural TTS engine with persistent asyncio loop & instant cancellation.
 
-Delivers a soft, warm, calm, feminine voice with:
-- 0.95x moderate speaking speed (-5%), natural medium pitch (+0Hz)
-- Consistent single multilingual voice across English, Hindi, and Urdu (no random voice switching)
-- Natural phrase pauses (200-350 ms) and sentence pauses (350-500 ms)
-- Gentle edge fade + tail padding so the final word is never clipped
-- Parallel sentence prefetch + instant wake-greeting cache
+Fixes:
+- Single warm daemon asyncio loop eliminates per-call loop teardown & 'Unclosed client session' leaks.
+- Generation counter (_play_seq) immediately supersedes prior voice previews or speech with zero lock queueing.
+- allow_fallback=False for voice previews guarantees you ALWAYS hear the exact selected voice (never silently swapped).
+- Larger LRU PCM cache (96 clips, up to 180 chars) makes repeated previews and wake greetings instant.
 """
 
 from __future__ import annotations
 
 import asyncio
+import collections
 import concurrent.futures
 import logging
 import re
 import threading
-import time
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import edge_tts
 import miniaudio
@@ -27,11 +26,11 @@ from lumas.config import LumasConfig, WAKE_GREETINGS
 
 log = logging.getLogger(__name__)
 
-# Noor Conversational Timing Defaults (matched to specification)
+# Natural conversational timing defaults
 SAMPLE_RATE = 24000
-PHRASE_PAUSE_MS = 260     # 200-350 ms subtle breathing pause after commas/phrases
-SENTENCE_PAUSE_MS = 420   # 350-500 ms natural pause after completed sentences
-FINAL_TAIL_PAD_MS = 140   # Smooth ending pad so final word never cuts off abruptly
+PHRASE_PAUSE_MS = 220
+SENTENCE_PAUSE_MS = 360
+FINAL_TAIL_PAD_MS = 100
 
 HINDI_VOICE_ID = "hi-IN-SwaraNeural"
 URDU_VOICE_ID = "ur-PK-UzmaNeural"
@@ -57,21 +56,16 @@ def _is_multilingual_voice(voice_id: str) -> bool:
 
 
 def _pick_voice_for_chunk(chunk_text: str, default_voice: str) -> str:
-    """Keep vocal personality consistent for multilingual/Arabic voices; auto-route Hindi when needed."""
+    """Keep vocal personality consistent for multilingual/Arabic voices; auto-route Hindi/Urdu when needed."""
     if _is_multilingual_voice(default_voice):
-        # True multilingual voices (AvaMultilingual / EmmaMultilingual) speak EN, HI, and UR natively
         return default_voice
-
     if default_voice.startswith("ar-"):
-        # Egyptian/Arabic neural voices (Salma, Noura, Layla) speak EN, AR, and UR natively!
-        # Only fall back to Swara for Devanagari Hindi script or heavy Hinglish.
         if _DEVANAGARI_RE.search(chunk_text):
             return HINDI_VOICE_ID
         words = re.findall(r"[a-z]+", chunk_text.lower())
         if sum(1 for w in words if w in _HINGLISH_WORDS) >= 2:
             return HINDI_VOICE_ID
         return default_voice
-
     if _DEVANAGARI_RE.search(chunk_text):
         return HINDI_VOICE_ID
     if _ARABIC_URDU_RE.search(chunk_text):
@@ -83,11 +77,9 @@ def _pick_voice_for_chunk(chunk_text: str, default_voice: str) -> str:
 
 
 def _sanitize_for_natural_speech(text: str) -> str:
-    """Clean text so punctuation is never read literally and spacing stays natural."""
     s = (text or "").strip()
     s = s.replace("...", "… ")
     s = s.replace("—", ", ").replace("–", ", ")
-    # Remove stray literal markdown/bracket chars while keeping EN/HI/UR punctuation intact
     s = re.sub(r"[*_~`#|<>{}\[\]]+", "", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s
@@ -98,26 +90,21 @@ def _split_into_chunks_with_pauses(
     phrase_pause_ms: int = PHRASE_PAUSE_MS,
     sentence_pause_ms: int = SENTENCE_PAUSE_MS,
 ) -> List[Tuple[str, int]]:
-    """Split text into natural speaking phrases with (chunk_text, pause_ms_after)."""
     cleaned = _sanitize_for_natural_speech(text)
     if not cleaned:
         return []
-
     raw_sentences = [p.strip() for p in _SENTENCE_SPLIT_RE.split(cleaned) if p.strip()]
     result: List[Tuple[str, int]] = []
-
     for s_idx, sent in enumerate(raw_sentences):
-        # Keep short/medium sentences whole so Edge TTS handles subtle internal flow naturally.
-        # Split longer sentences (> 85 chars) on commas/semicolons for genuine breathing pauses.
-        if len(sent) > 85:
+        if len(sent) > 95:
             phrases = [p.strip() for p in _PHRASE_SPLIT_RE.split(sent) if p.strip()]
             buf = ""
             grouped: List[str] = []
             for p in phrases:
-                if buf and len(buf) + len(p) + 1 > 95:
+                if buf and len(buf) + len(p) + 1 > 105:
                     grouped.append(buf)
                     buf = p
-                elif buf and len(buf) >= 35 and len(p) >= 28:
+                elif buf and len(buf) >= 38 and len(p) >= 30:
                     grouped.append(buf)
                     buf = p
                 else:
@@ -125,8 +112,7 @@ def _split_into_chunks_with_pauses(
             if buf:
                 grouped.append(buf)
             for p_idx, phrase in enumerate(grouped):
-                is_last_phrase = p_idx == len(grouped) - 1
-                if not is_last_phrase:
+                if p_idx < len(grouped) - 1:
                     result.append((phrase, phrase_pause_ms))
                 else:
                     pause_ms = sentence_pause_ms if s_idx < len(raw_sentences) - 1 else FINAL_TAIL_PAD_MS
@@ -134,43 +120,33 @@ def _split_into_chunks_with_pauses(
         else:
             pause_ms = sentence_pause_ms if s_idx < len(raw_sentences) - 1 else FINAL_TAIL_PAD_MS
             result.append((sent, pause_ms))
-
     return result or [(cleaned, FINAL_TAIL_PAD_MS)]
 
 
 def _split_into_chunks(text: str) -> List[str]:
-    """Backwards-compatible list of chunk strings."""
     return [c for c, _ in _split_into_chunks_with_pauses(text)]
 
 
 def _smooth_and_trim_pcm(pcm: np.ndarray, sample_rate: int = SAMPLE_RATE) -> np.ndarray:
-    """Trim excessive dead silence at chunk edges and apply gentle fade-in/out for smooth delivery."""
     if pcm.size == 0:
         return pcm
-
-    # Gently trim excess dead silence so our controlled phrase/sentence pauses don't stack too long
     threshold = 0.0045
     active = np.where(np.abs(pcm) > threshold)[0]
     if active.size > 0:
-        pad_head = int(sample_rate * 0.025)   # keep 25ms soft onset
-        pad_tail = int(sample_rate * 0.055)   # keep 55ms soft natural release
+        pad_head = int(sample_rate * 0.020)
+        pad_tail = int(sample_rate * 0.045)
         start = max(0, int(active[0]) - pad_head)
         end = min(pcm.size, int(active[-1]) + pad_tail)
         pcm = pcm[start:end].copy()
-
-    # Soft, consistent conversational loudness (avoid sharp peaks or harsh volume)
     peak = float(np.max(np.abs(pcm)))
     if peak > 0.01:
-        pcm = pcm * min(1.0, 0.84 / peak)
-
-    # Gentle fade-in (6ms) and fade-out (14ms) to eliminate clicks and abrupt cutoffs
+        pcm = pcm * min(1.0, 0.85 / peak)
     fade_in = min(int(sample_rate * 0.006), pcm.size // 4)
-    fade_out = min(int(sample_rate * 0.014), pcm.size // 4)
+    fade_out = min(int(sample_rate * 0.012), pcm.size // 4)
     if fade_in > 1:
         pcm[:fade_in] *= np.linspace(0.0, 1.0, fade_in, dtype=np.float32)
     if fade_out > 1:
         pcm[-fade_out:] *= np.linspace(1.0, 0.0, fade_out, dtype=np.float32)
-
     return pcm
 
 
@@ -185,8 +161,30 @@ def _decode_mp3_to_pcm(mp3_bytes: bytes) -> np.ndarray:
     return _smooth_and_trim_pcm(pcm, SAMPLE_RATE)
 
 
+class _AsyncSynthLoop:
+    """Single warm background asyncio loop so aiohttp sessions close cleanly with zero leaks."""
+
+    def __init__(self) -> None:
+        self._ready = threading.Event()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._thread = threading.Thread(target=self._run, name="LumasTTSLoop", daemon=True)
+        self._thread.start()
+        self._ready.wait(timeout=3.0)
+
+    def _run(self) -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        self._loop = loop
+        self._ready.set()
+        loop.run_forever()
+
+    def submit(self, coro) -> concurrent.futures.Future:
+        assert self._loop is not None
+        return asyncio.run_coroutine_threadsafe(coro, self._loop)
+
+
 class NeuralTTSEngine:
-    """Synthesizes natural warm conversational voices (default: Noor) with smooth timing & live RMS."""
+    """Fast, non-queuing Edge Neural TTS engine with exact voice selection & instant barge-in."""
 
     def __init__(
         self,
@@ -197,39 +195,76 @@ class NeuralTTSEngine:
         self.config = config
         self._on_level = on_level
         self._on_first_audio = on_first_audio
-        self._stop_event = threading.Event()
+
+        self._async_loop = _AsyncSynthLoop()
+        self._state_lock = threading.Lock()
         self._play_lock = threading.Lock()
-        self._cache: Dict[Tuple[str, str, str, str], np.ndarray] = {}
+        self._play_seq = 0
+        self._active_futures: set[concurrent.futures.Future] = set()
+        self._cache: collections.OrderedDict[Tuple[str, str, str, str], np.ndarray] = collections.OrderedDict()
+        self._cache_limit = 96
         self.is_speaking = False
 
-        # Pre-warm wake greetings in the background so "Hi, Lumas" replies instantaneously
         threading.Thread(target=self._prewarm_greetings, daemon=True).start()
+
+    def _is_cancelled(self, seq: int) -> bool:
+        with self._state_lock:
+            return seq != self._play_seq
+
+    def _new_session(self) -> int:
+        with self._state_lock:
+            self._play_seq += 1
+            seq = self._play_seq
+            stale = list(self._active_futures)
+            self._active_futures.clear()
+        for f in stale:
+            f.cancel()
+        return seq
+
+    def _track_future(self, fut: concurrent.futures.Future) -> None:
+        with self._state_lock:
+            self._active_futures.add(fut)
+
+    def _untrack_future(self, fut: concurrent.futures.Future) -> None:
+        with self._state_lock:
+            self._active_futures.discard(fut)
+
+    def _cache_get(self, key: Tuple[str, str, str, str]) -> Optional[np.ndarray]:
+        with self._state_lock:
+            pcm = self._cache.get(key)
+            if pcm is not None:
+                self._cache.move_to_end(key)
+            return pcm
+
+    def _cache_put(self, key: Tuple[str, str, str, str], pcm: np.ndarray) -> None:
+        with self._state_lock:
+            self._cache[key] = pcm
+            self._cache.move_to_end(key)
+            while len(self._cache) > self._cache_limit:
+                self._cache.popitem(last=False)
 
     def _prewarm_greetings(self) -> None:
         voice = self.config.voice
         rate = self.config.voice_rate
         pitch = self.config.voice_pitch
 
-        def _warm_one(phrase: str) -> None:
+        for phrase in WAKE_GREETINGS[:6]:
             key = (voice, rate, pitch, phrase)
-            if key in self._cache:
-                return
+            if self._cache_get(key) is not None:
+                continue
             try:
-                mp3 = asyncio.run(self._synthesize_mp3_async(phrase, voice, rate, pitch))
+                fut = self._async_loop.submit(self._synth_mp3_coro(phrase, voice, rate, pitch, seq=None))
+                mp3 = fut.result(timeout=12.0)
                 if mp3:
                     pcm = _decode_mp3_to_pcm(mp3)
                     if pcm.size > 0:
-                        self._cache[key] = pcm
+                        self._cache_put(key, pcm)
             except Exception:
                 pass
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-            list(pool.map(_warm_one, WAKE_GREETINGS))
-        log.debug("Pre-warmed %d wake greeting clips for %s.", len(self._cache), voice)
-
     def stop(self) -> None:
-        """Immediately stop any ongoing playback, pause, or prefetch synthesis."""
-        self._stop_event.set()
+        """Immediately cancel any ongoing synthesis or audio playback."""
+        self._new_session()
 
     def _emit_level(self, level: float) -> None:
         if self._on_level:
@@ -238,12 +273,12 @@ class NeuralTTSEngine:
             except Exception:
                 pass
 
-    def _play_pcm_stream(self, stream: sd.OutputStream, pcm: np.ndarray, sample_rate: int = SAMPLE_RATE) -> None:
-        chunk_frames = max(256, int(sample_rate * 0.032))
+    def _play_pcm_stream(self, stream: sd.OutputStream, pcm: np.ndarray, seq: int, sample_rate: int = SAMPLE_RATE) -> None:
+        chunk_frames = max(256, int(sample_rate * 0.025))
         total = pcm.shape[0]
         idx = 0
         smooth = 0.0
-        while idx < total and not self._stop_event.is_set():
+        while idx < total and not self._is_cancelled(seq):
             end = min(idx + chunk_frames, total)
             chunk = pcm[idx:end]
             rms = float(np.sqrt(np.mean(np.square(chunk)) + 1e-12))
@@ -254,16 +289,15 @@ class NeuralTTSEngine:
             stream.write(np.ascontiguousarray(out, dtype=np.float32))
             idx = end
 
-    def _play_pause_silence(self, stream: sd.OutputStream, pause_ms: int, sample_rate: int = SAMPLE_RATE) -> None:
-        """Play quiet breathing silence in tiny interruptible slices so barge-in stays instant."""
-        if pause_ms <= 0 or self._stop_event.is_set():
+    def _play_pause_silence(self, stream: sd.OutputStream, pause_ms: int, seq: int, sample_rate: int = SAMPLE_RATE) -> None:
+        if pause_ms <= 0 or self._is_cancelled(seq):
             return
         self._emit_level(0.0)
         slice_ms = 25
         remaining_ms = pause_ms
         slice_frames = int(sample_rate * (slice_ms / 1000.0))
         zeros = np.zeros((slice_frames, 1), dtype=np.float32)
-        while remaining_ms > 0 and not self._stop_event.is_set():
+        while remaining_ms > 0 and not self._is_cancelled(seq):
             if remaining_ms >= slice_ms:
                 stream.write(zeros)
                 remaining_ms -= slice_ms
@@ -274,12 +308,12 @@ class NeuralTTSEngine:
 
     def play_wake_chime(self) -> None:
         threading.Thread(
-            target=self._play_chime_notes, args=([587.33, 880.0, 1174.66], 0.08), daemon=True
+            target=self._play_chime_notes, args=([587.33, 880.0, 1174.66], 0.075), daemon=True
         ).start()
 
     def play_sleep_chime(self) -> None:
         threading.Thread(
-            target=self._play_chime_notes, args=([783.99, 523.25], 0.07), daemon=True
+            target=self._play_chime_notes, args=([783.99, 523.25], 0.065), daemon=True
         ).start()
 
     def _play_chime_notes(self, freqs: list[float], step: float) -> None:
@@ -287,13 +321,13 @@ class NeuralTTSEngine:
             sr = SAMPLE_RATE
             parts = []
             for i, f in enumerate(freqs):
-                dur = 0.22 if i == len(freqs) - 1 else step + 0.07
+                dur = 0.20 if i == len(freqs) - 1 else step + 0.06
                 t = np.linspace(0, dur, int(sr * dur), endpoint=False, dtype=np.float32)
                 env = np.sin(np.pi * np.clip(t / dur, 0, 1)) ** 0.7
                 wave = (
                     0.55 * np.sin(2 * np.pi * f * t)
                     + 0.20 * np.sin(2 * np.pi * f * 2 * t)
-                ) * env * 0.13
+                ) * env * 0.12
                 parts.append(wave.astype(np.float32))
             audio = np.concatenate(parts)
             with sd.OutputStream(samplerate=sr, channels=1, dtype="float32") as stream:
@@ -301,62 +335,92 @@ class NeuralTTSEngine:
         except Exception as exc:
             log.debug("Chime skipped: %s", exc)
 
-    async def _synthesize_mp3_async(self, text: str, voice: str, rate: str, pitch: str) -> bytes:
+    async def _synth_mp3_coro(
+        self, text: str, voice: str, rate: str, pitch: str, seq: Optional[int]
+    ) -> bytes:
         communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
         buf = bytearray()
-        async for chunk in communicate.stream():
-            if self._stop_event.is_set():
-                return b""
-            if chunk["type"] == "audio":
-                buf.extend(chunk["data"])
+        agen = communicate.stream()
+        try:
+            async for chunk in agen:
+                if seq is not None and self._is_cancelled(seq):
+                    return b""
+                if chunk["type"] == "audio":
+                    buf.extend(chunk["data"])
+        finally:
+            try:
+                await agen.aclose()
+            except Exception:
+                pass
         return bytes(buf)
 
-    def _fetch_chunk_pcm(self, chunk_text: str, voice: str, rate: str, pitch: str) -> Optional[np.ndarray]:
+    def _fetch_chunk_pcm(
+        self,
+        chunk_text: str,
+        voice: str,
+        rate: str,
+        pitch: str,
+        seq: int,
+        allow_fallback: bool = True,
+        auto_route: bool = True,
+    ) -> Tuple[Optional[np.ndarray], Optional[str]]:
+        if self._is_cancelled(seq):
+            return None, None
         chosen_voice = (
             _pick_voice_for_chunk(chunk_text, voice)
-            if getattr(self.config, "auto_route_indic_voice", True)
+            if (auto_route and allow_fallback)
             else voice
         )
         key = (chosen_voice, rate, pitch, chunk_text)
-        cached = self._cache.get(key)
+        cached = self._cache_get(key)
         if cached is not None:
-            return cached
+            return cached, None
 
-        # Stable fallback chain preserving warm feminine multilingual tone
         candidates = [chosen_voice]
-        if _DEVANAGARI_RE.search(chunk_text):
-            fallbacks = (MULTILINGUAL_PRIMARY_ID, MULTILINGUAL_FALLBACK_ID, HINDI_VOICE_ID)
-        elif _ARABIC_URDU_RE.search(chunk_text):
-            fallbacks = (MULTILINGUAL_PRIMARY_ID, MULTILINGUAL_FALLBACK_ID, URDU_VOICE_ID)
-        else:
-            fallbacks = (MULTILINGUAL_PRIMARY_ID, MULTILINGUAL_FALLBACK_ID, HINDI_VOICE_ID)
-
-        for fb in fallbacks:
-            if fb not in candidates:
-                candidates.append(fb)
+        if allow_fallback:
+            if _DEVANAGARI_RE.search(chunk_text):
+                fallbacks = (MULTILINGUAL_PRIMARY_ID, MULTILINGUAL_FALLBACK_ID, HINDI_VOICE_ID)
+            elif _ARABIC_URDU_RE.search(chunk_text):
+                fallbacks = (MULTILINGUAL_PRIMARY_ID, MULTILINGUAL_FALLBACK_ID, URDU_VOICE_ID)
+            else:
+                fallbacks = (MULTILINGUAL_PRIMARY_ID, MULTILINGUAL_FALLBACK_ID, HINDI_VOICE_ID)
+            for fb in fallbacks:
+                if fb not in candidates:
+                    candidates.append(fb)
 
         mp3_bytes = b""
+        last_err: Optional[str] = None
         for v in candidates:
-            if self._stop_event.is_set():
-                return None
+            if self._is_cancelled(seq):
+                return None, None
+            fut = self._async_loop.submit(self._synth_mp3_coro(chunk_text, v, rate, pitch, seq=seq))
+            self._track_future(fut)
             try:
-                mp3_bytes = asyncio.run(self._synthesize_mp3_async(chunk_text, v, rate, pitch))
+                mp3_bytes = fut.result(timeout=15.0)
+                if self._is_cancelled(seq):
+                    return None, None
                 if mp3_bytes:
                     if v != chosen_voice:
-                        log.info("Voice fallback succeeded: %s -> %s", chosen_voice, v)
+                        log.info("Voice fallback used: %s -> %s", chosen_voice, v)
                     chosen_voice = v
                     break
+                last_err = f"Voice '{v}' returned empty audio."
+            except concurrent.futures.CancelledError:
+                return None, None
             except Exception as exc:
+                last_err = f"Voice '{v}' failed: {exc}"
                 log.warning("TTS voice %s failed for chunk (%s): %s", v, chunk_text[:30], exc)
+            finally:
+                self._untrack_future(fut)
 
-        if self._stop_event.is_set() or not mp3_bytes:
-            return None
+        if self._is_cancelled(seq) or not mp3_bytes:
+            return None, last_err
         pcm = _decode_mp3_to_pcm(mp3_bytes)
         if pcm.size == 0:
-            return None
-        if len(chunk_text) <= 55 and len(self._cache) < 32:
-            self._cache[(chosen_voice, rate, pitch, chunk_text)] = pcm
-        return pcm
+            return None, f"Voice '{chosen_voice}' produced silent audio."
+        if len(chunk_text) <= 180:
+            self._cache_put((chosen_voice, rate, pitch, chunk_text), pcm)
+        return pcm, None
 
     def speak(
         self,
@@ -364,80 +428,133 @@ class NeuralTTSEngine:
         voice_override: Optional[str] = None,
         rate_override: Optional[str] = None,
         pitch_override: Optional[str] = None,
+        allow_fallback: bool = True,
+        on_error: Optional[Callable[[str], None]] = None,
     ) -> None:
-        """Synthesize and stream text smoothly with natural phrase/sentence pauses & parallel prefetch."""
+        """Synthesize & play immediately, cancelling any older speech/preview cleanly."""
         spoken = _sanitize_for_natural_speech(text)
         if not spoken:
             return
 
-        with self._play_lock:
-            self._stop_event.clear()
-            self.is_speaking = True
-            try:
-                voice = voice_override or self.config.voice
-                rate = rate_override if rate_override is not None else self.config.voice_rate
-                pitch = pitch_override if pitch_override is not None else self.config.voice_pitch
-                log.info("Speaking with neural voice %s (rate=%s, pitch=%s): %s", voice, rate, pitch, spoken[:80])
+        seq = self._new_session()
+        voice = voice_override or self.config.voice
+        rate = rate_override if rate_override is not None else self.config.voice_rate
+        pitch = pitch_override if pitch_override is not None else self.config.voice_pitch
+        auto_route = bool(getattr(self.config, "auto_route_indic_voice", True)) and allow_fallback
+        log.info(
+            "Speaking [seq=%d, voice=%s, rate=%s, pitch=%s, fallback=%s]: %s",
+            seq, voice, rate, pitch, allow_fallback, spoken[:80],
+        )
 
-                # Fast path: exact cached wake greeting (instant playback)
-                exact_key = (voice, rate, pitch, text.strip())
-                if exact_key in self._cache:
-                    pcm = self._cache[exact_key]
-                    if self._on_first_audio:
-                        self._on_first_audio()
-                    with sd.OutputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32") as stream:
-                        self._play_pcm_stream(stream, pcm, SAMPLE_RATE)
-                        self._play_pause_silence(stream, FINAL_TAIL_PAD_MS, SAMPLE_RATE)
-                    return
+        # Fast path: exact cached greeting/preview starts synthesis immediately without waiting
+        exact_key = (voice, rate, pitch, spoken)
+        cached_exact = self._cache_get(exact_key)
+        if cached_exact is not None:
+            self._play_single_pcm_when_ready(cached_exact, seq, FINAL_TAIL_PAD_MS)
+            return
 
-                chunks = _split_into_chunks_with_pauses(
-                    spoken,
-                    phrase_pause_ms=int(getattr(self.config, "phrase_pause_ms", PHRASE_PAUSE_MS)),
-                    sentence_pause_ms=int(getattr(self.config, "sentence_pause_ms", SENTENCE_PAUSE_MS)),
+        chunks = _split_into_chunks_with_pauses(
+            spoken,
+            phrase_pause_ms=int(getattr(self.config, "phrase_pause_ms", PHRASE_PAUSE_MS)),
+            sentence_pause_ms=int(getattr(self.config, "sentence_pause_ms", SENTENCE_PAUSE_MS)),
+        )
+        if not chunks:
+            return
+
+        # Synthesize BEFORE acquiring _play_lock so network latency never stalls cancellation
+        if len(chunks) == 1:
+            chunk_text, pause_ms = chunks[0]
+            pcm, err = self._fetch_chunk_pcm(
+                chunk_text, voice, rate, pitch, seq,
+                allow_fallback=allow_fallback, auto_route=auto_route,
+            )
+            if self._is_cancelled(seq):
+                return
+            if pcm is None:
+                if err and on_error:
+                    on_error(err)
+                return
+            self._play_single_pcm_when_ready(pcm, seq, pause_ms)
+            return
+
+        # Multi-chunk parallel synthesis on the single warm event loop
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, len(chunks))) as pool:
+            jobs = [
+                (
+                    pool.submit(
+                        self._fetch_chunk_pcm, c, voice, rate, pitch, seq,
+                        allow_fallback, auto_route,
+                    ),
+                    pause_ms,
                 )
-                if not chunks:
-                    return
-
-                # Single short chunk
-                if len(chunks) == 1:
-                    chunk_text, pause_ms = chunks[0]
-                    pcm = self._fetch_chunk_pcm(chunk_text, voice, rate, pitch)
-                    if pcm is not None and not self._stop_event.is_set():
-                        if self._on_first_audio:
-                            self._on_first_audio()
-                        with sd.OutputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32") as stream:
-                            self._play_pcm_stream(stream, pcm, SAMPLE_RATE)
-                            self._play_pause_silence(stream, pause_ms, SAMPLE_RATE)
-                    return
-
-                # Multi-phrase PARALLEL pipeline: synthesize chunks at t=0, insert natural pauses between them
-                with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-                    futures = [
-                        (pool.submit(self._fetch_chunk_pcm, c, voice, rate, pitch), pause_ms)
-                        for c, pause_ms in chunks
-                    ]
-                    first_sent = False
-                    with sd.OutputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32") as stream:
-                        for fut, pause_ms in futures:
-                            if self._stop_event.is_set():
-                                for rem, _ in futures:
-                                    rem.cancel()
-                                break
+                for c, pause_ms in chunks
+            ]
+            # Wait briefly for first chunk before grabbing audio device
+            first_pcm, first_err = jobs[0][0].result(timeout=18.0)
+            if self._is_cancelled(seq):
+                return
+            if first_pcm is None and first_err and not allow_fallback and on_error:
+                on_error(first_err)
+                return
+            if not self._acquire_play_lock(seq):
+                return
+            try:
+                self.is_speaking = True
+                first_sent = False
+                with sd.OutputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32") as stream:
+                    for idx, (fut, pause_ms) in enumerate(jobs):
+                        if self._is_cancelled(seq):
+                            break
+                        if idx == 0:
+                            pcm, err = first_pcm, first_err
+                        else:
                             try:
-                                pcm = fut.result(timeout=20.0)
+                                pcm, err = fut.result(timeout=18.0)
                             except Exception as exc:
-                                log.warning("TTS chunk failed: %s", exc)
-                                pcm = None
-                            if pcm is None or self._stop_event.is_set():
-                                continue
-                            if not first_sent:
-                                first_sent = True
-                                if self._on_first_audio:
-                                    self._on_first_audio()
-                            self._play_pcm_stream(stream, pcm, SAMPLE_RATE)
-                            self._play_pause_silence(stream, pause_ms, SAMPLE_RATE)
+                                pcm, err = None, str(exc)
+                        if pcm is None or self._is_cancelled(seq):
+                            if err and not allow_fallback and on_error:
+                                on_error(err)
+                            continue
+                        if not first_sent:
+                            first_sent = True
+                            if self._on_first_audio:
+                                self._on_first_audio()
+                        self._play_pcm_stream(stream, pcm, seq, SAMPLE_RATE)
+                        self._play_pause_silence(stream, pause_ms, seq, SAMPLE_RATE)
             except Exception as exc:
-                log.exception("Neural TTS error: %s", exc)
+                log.exception("Neural TTS playback error: %s", exc)
+                if on_error:
+                    on_error(str(exc))
             finally:
                 self._emit_level(0.0)
+                if not self._is_cancelled(seq):
+                    self.is_speaking = False
+                self._play_lock.release()
+
+    def _acquire_play_lock(self, seq: int) -> bool:
+        while not self._is_cancelled(seq):
+            if self._play_lock.acquire(timeout=0.05):
+                if self._is_cancelled(seq):
+                    self._play_lock.release()
+                    return False
+                return True
+        return False
+
+    def _play_single_pcm_when_ready(self, pcm: np.ndarray, seq: int, pause_ms: int) -> None:
+        if not self._acquire_play_lock(seq):
+            return
+        try:
+            self.is_speaking = True
+            if self._on_first_audio:
+                self._on_first_audio()
+            with sd.OutputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32") as stream:
+                self._play_pcm_stream(stream, pcm, seq, SAMPLE_RATE)
+                self._play_pause_silence(stream, pause_ms, seq, SAMPLE_RATE)
+        except Exception as exc:
+            log.exception("Neural TTS output error: %s", exc)
+        finally:
+            self._emit_level(0.0)
+            if not self._is_cancelled(seq):
                 self.is_speaking = False
+            self._play_lock.release()

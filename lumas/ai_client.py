@@ -325,7 +325,8 @@ class LumasAIClient:
     def _make_client(self) -> httpx.Client:
         return httpx.Client(
             base_url=self.config.base_url or "https://integrate.api.nvidia.com/v1",
-            timeout=httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=10.0),
+            timeout=httpx.Timeout(connect=8.0, read=35.0, write=8.0, pool=8.0),
+            limits=httpx.Limits(max_keepalive_connections=6, max_connections=10, keepalive_expiry=60.0),
         )
 
     def refresh_from_config(self) -> None:
