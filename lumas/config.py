@@ -13,7 +13,7 @@ from typing import Any, Dict, List
 from dotenv import load_dotenv
 
 APP_NAME = "Lumas Mark"
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 DEVELOPER_NAME = "Furqaan"
 MODEL_NAME = "Lumas Mark2"
 MODEL_RELEASE_DATE = "22 December 2026"
@@ -247,21 +247,21 @@ REPLY_LANGUAGES: List[str] = [
 VOICE_PACKS: Dict[str, Dict[str, str]] = {
     "salma": {
         "id": "ar-EG-SalmaNeural",
-        "label": "Salma — Egyptian Female (EN/AR/UR)",
+        "label": "Salma — Egyptian Female (EN/AR)",
         "rate": "-5%",
         "pitch": "+0Hz",
         "sample": "Hello {name}, this is Salma, your Egyptian female voice.",
     },
     "noura": {
         "id": "ar-KW-NouraNeural",
-        "label": "Noura — Gulf Arabic Female (EN/AR/UR)",
+        "label": "Noura — Gulf Arabic Female (EN/AR)",
         "rate": "-5%",
         "pitch": "+0Hz",
         "sample": "Hello {name}, I am Noura, speaking softly and clearly.",
     },
     "layla": {
         "id": "ar-LB-LaylaNeural",
-        "label": "Layla — Levantine Female (EN/AR/UR)",
+        "label": "Layla — Levantine Female (EN/AR)",
         "rate": "-5%",
         "pitch": "+0Hz",
         "sample": "Hi {name}, this is Layla, calm and ready whenever you need me.",
@@ -279,6 +279,13 @@ VOICE_PACKS: Dict[str, Dict[str, str]] = {
         "rate": "-4%",
         "pitch": "+0Hz",
         "sample": "Hello {name}, this is Noor Soft, smooth and natural.",
+    },
+    "uzma": {
+        "id": "ur-PK-UzmaNeural",
+        "label": "Uzma — Native Urdu Female (Pakistan)",
+        "rate": "-4%",
+        "pitch": "+0Hz",
+        "sample": "السلام علیکم {name}، میں عظمیٰ ہوں، خالص اردو میں بات کرنے کے لیے تیار ہوں۔",
     },
     "gul": {
         "id": "ur-IN-GulNeural",
@@ -996,7 +1003,8 @@ def resolve_voice_key_from_text(query: str, current_voice_id: str = "") -> str |
         "layla": ("layla", "laila", "levantine", "lebanese"),
         "noor": ("noor", "nur", "chatgpt", "chatgpt voice", "ava multilingual"),
         "noor_warm": ("noor soft", "soft noor", "gentle", "warm noor", "emma multilingual"),
-        "gul": ("gul", "urdu"),
+        "uzma": ("uzma", "urdu", "pakistan", "pakistani", "native urdu"),
+        "gul": ("gul", "indian urdu"),
         "siri_us": ("ava", "siri us", "american siri", "siri"),
         "siri_au": ("natasha", "australian", "australia", "aussie", "siri au"),
         "sonia": ("sonia", "british", "uk", "england"),
@@ -1011,10 +1019,15 @@ def resolve_voice_key_from_text(query: str, current_voice_id: str = "") -> str |
         "jenny": ("jenny", "friendly"),
         "ana": ("ana", "anna", "cute", "young", "youthful", "kid", "girl"),
     }
-    for key, words in aliases.items():
-        for w in words:
-            if _re.search(rf"\b{_re.escape(w)}\b", low):
-                return key
+    # Match longest/most-specific phrases first (e.g. 'indian urdu' before 'urdu', 'noor soft' before 'noor')
+    candidates = sorted(
+        ((w, key) for key, words in aliases.items() for w in words),
+        key=lambda pair: len(pair[0]),
+        reverse=True,
+    )
+    for w, key in candidates:
+        if _re.search(rf"\b{_re.escape(w)}\b", low):
+            return key
     for key in VOICE_PACKS:
         if key in low:
             return key

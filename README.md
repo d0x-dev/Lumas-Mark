@@ -5,8 +5,8 @@
 ## Download Installer (Built via GitHub Actions)
 
 Go to **[Releases](https://github.com/d0x-dev/Lumas-Mark/releases)** or the **Actions** tab to download:
-- `LumasMark-Setup-2.2.0.exe` — Windows x64 Setup Wizard (Start Menu + Desktop shortcut + optional silent Windows startup)
-- `LumasMark-Portable-2.2.0-win64.zip` — Portable build
+- `LumasMark-Setup-2.3.0.exe` — Windows x64 Setup Wizard (Start Menu + Desktop shortcut + optional silent Windows startup via Registry & Startup folder)
+- `LumasMark-Portable-2.3.0-win64.zip` — Portable build
 
 ## Features
 
@@ -16,9 +16,14 @@ Go to **[Releases](https://github.com/d0x-dev/Lumas-Mark/releases)** or the **Ac
 - **Multi-Provider AI & Click-to-Select Model Lists**:
   - Presets for NVIDIA Integrate, OpenAI, OpenRouter, Groq, Google Gemini, DeepSeek, Together AI, Mistral AI, Ollama (local), LM Studio (local), plus **Custom OpenAI-compatible Base URL & Headers**
   - Auto-loading **inline searchable model lists** across Onboarding, Provider Editor & Models page — click any model without typing
-- **Fast Exact Neural Female Voices (19 Voices) & Instant Preview**:
-  - 19 Edge Neural female voices (`Salma`, `Noura`, `Layla`, `Noor`, `Noor Soft`, `Gul`, `Ava`, `Natasha`, `Sonia`, `Libby`, `Emily`, `Clara`, `Neerja`, `Swara`, `Michelle`, `Emma`, `Aria`, `Jenny`, `Ana`)
+- **Fast Exact Neural Female Voices (20 Voices) & Native Urdu Routing**:
+  - 20 Edge Neural female voices (`Salma`, `Noura`, `Layla`, `Noor`, `Noor Soft`, `Uzma`, `Gul`, `Ava`, `Natasha`, `Sonia`, `Libby`, `Emily`, `Clara`, `Neerja`, `Swara`, `Michelle`, `Emma`, `Aria`, `Jenny`, `Ana`)
+  - Native Pakistani Urdu (**`Uzma` — `ur-PK-UzmaNeural`**) with Indian Urdu (**`Gul` — `ur-IN-GulNeural`**) fallback — Urdu text and Urdu language lock never use an Egyptian Arabic voice
+  - Switching Reply Language to **Urdu** automatically switches the active voice to `Uzma`
   - Single warm background asyncio loop + sequence cancellation (zero queueing delay or leaked sessions) + `allow_fallback=False` exact previews + 96-clip LRU cache
+- **Visible Run on Windows Startup**:
+  - One-click **Run on Windows Startup** toggle right on **Overview**, **General & Bubble**, and **Permissions** (with **Open Startup Apps** shortcut)
+  - Writes both `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\LumasMark` (appears in **Task Manager → Startup apps**) and the Windows Startup folder shortcut
 - **Hands-Free Listening, Live Transcription & Barge-In**:
   - 85+ built-in activation phrases (`"Hi Lumas"`, `"Lumas"`, `"Anyone here"`, `"Are you listening"`, `"What up Lumas"`, `"How are you doing Lumas"`, `"Wake up"`, time greetings) + custom wake words
   - Saying a wake phrase while already active sends it as a prompt instead of hiding/re-activating

@@ -46,6 +46,8 @@ from lumas.tts_engine import NeuralTTSEngine
 from lumas.voice_listener import VoiceListener, is_sleep_phrase
 
 IPC_SERVER_NAME = "LumasMarkControlIPC"
+STARTUP_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+STARTUP_REG_NAME = "LumasMark"
 
 log = logging.getLogger(__name__)
 
@@ -121,6 +123,7 @@ class LumasSignals(QObject):
     voice_preview_update = pyqtSignal(str, str)  # (status_text, card_text)
     song_result = pyqtSignal(str, str)  # (card_text, spoken_text)
     sync_config_ui = pyqtSignal()
+    autostart_requested = pyqtSignal(bool)
 
 
 class LumasController:
@@ -199,6 +202,7 @@ class LumasController:
         self.signals.voice_preview_update.connect(self._on_voice_preview_update)
         self.signals.song_result.connect(self._on_song_result)
         self.signals.sync_config_ui.connect(self._sync_ui_from_config)
+        self.signals.autostart_requested.connect(self.set_autostart)
 
         self.window.text_submitted.connect(self.on_command)
         self.window.sleep_requested.connect(self.go_to_standby)
@@ -258,7 +262,7 @@ class LumasController:
         center_action.triggered.connect(self.window.center_on_screen)
         menu.addAction(center_action)
 
-        self.autostart_action = QAction("Start Automatically with Windows", menu)
+        self.autostart_action = QAction("Run on Windows Startup", menu)
         self.autostart_action.setCheckable(True)
         self.autostart_action.setChecked(self._is_autostart_enabled())
         self.autostart_action.triggered.connect(self.toggle_autostart)
@@ -332,7 +336,10 @@ class LumasController:
         )
         for key, act in self._voice_actions.items():
             act.setChecked(VOICE_PACKS[key]["id"] == self.config.voice)
-        self.autostart_action.setChecked(self._is_autostart_enabled())
+        auto_on = self._is_autostart_enabled()
+        self.autostart_action.setChecked(auto_on)
+        if self.setup_window is not None:
+            self.setup_window.sync_autostart(auto_on)
         self.tray.setToolTip(f"{APP_NAME} — Say \"Hi, {self.config.assistant_name}\" or press Alt+L")
 
     def open_settings(self) -> None:
@@ -471,7 +478,18 @@ class LumasController:
         v = (value or "").strip()
         truthy = v.lower() in {"1", "true", "yes", "on", "enable", "enabled"}
         if k == "reply_language":
-            self.config.reply_language = v.title()
+            chosen = v.title()
+            if chosen == "Egyptian":
+                chosen = "Egyptian Arabic"
+            self.config.reply_language = chosen
+            if chosen == "Urdu" and not self.config.voice.startswith("ur-"):
+                uzma = VOICE_PACKS["uzma"]
+                self.config.voice = uzma["id"]
+                self.config.voice_rate = uzma["rate"]
+                self.config.voice_pitch = uzma["pitch"]
+        elif k in {"run_on_startup", "autostart"}:
+            self.signals.autostart_requested.emit(truthy)
+            return f"VERIFIED: Set Run on Windows Startup to {'ON' if truthy else 'OFF'}."
         elif k == "speech_language":
             self.config.speech_language = v
         elif k == "keep_memory":
@@ -529,7 +547,7 @@ class LumasController:
             reply = (
                 f"Here's my full model history, built by {dev}. "
                 f"My first model was {PREVIOUS_MODEL_NAME}, released on {PREVIOUS_MODEL_DATE} — featuring the animated floating bubble, Hi Lumas wake word, neural female voice, initial chat, Win32 app control, and basic live tools. "
-                f"My current model is {MODEL_NAME}, released on {MODEL_RELEASE_DATE} — adding the warm Salma and Noor conversational voice module at 0.95x speed with natural pauses, English lock with on-demand Hindi, Urdu, Hinglish, and Arabic switching, 16 switchable voices with live preview, silent standby startup, Alt plus L show-hide toggle, real-time live transcription with en-IN accuracy and fan-noise cleanup, 2.2 second pause tolerance, sensitive barge-in, Shazam song recognition with Stereo Mix, silent backend GitHub REST API and Wikipedia search tools, multi-provider AI setup dashboard, and expanded hands-free activation phrases."
+                f"My current model is {MODEL_NAME}, released on {MODEL_RELEASE_DATE} — adding the warm Salma and Noor conversational voice module at 0.95x speed with natural pauses, English lock with on-demand Hindi, Urdu, Hinglish, and Arabic switching, {len(VOICE_PACKS)} switchable voices with live preview including native Pakistani Urdu voice Uzma and Indian Urdu voice Gul, visible Run on Windows Startup controls, silent standby startup, Alt plus L show-hide toggle, real-time live transcription with en-IN accuracy and fan-noise cleanup, 2.2 second pause tolerance, sensitive barge-in, Shazam song recognition with Stereo Mix, silent backend GitHub REST API and Wikipedia search tools, multi-provider AI setup dashboard, and expanded hands-free activation phrases."
             )
             self.window.set_reply_text(reply)
             self._speak_async(reply, return_to_listening=True)
@@ -584,11 +602,25 @@ class LumasController:
             if chosen == "Egyptian":
                 chosen = "Egyptian Arabic"
             self.config.reply_language = chosen
-            log.info("Switched reply language to %s", chosen)
+            switched_urdu_voice = False
+            if chosen == "Urdu" and not self.config.voice.startswith("ur-"):
+                uzma = VOICE_PACKS["uzma"]
+                self.config.voice = uzma["id"]
+                self.config.voice_rate = uzma["rate"]
+                self.config.voice_pitch = uzma["pitch"]
+                if "uzma" in self._voice_actions:
+                    self._voice_actions["uzma"].setChecked(True)
+                switched_urdu_voice = True
+            self.config.save_settings()
+            self.signals.sync_config_ui.emit()
+            log.info("Switched reply language to %s (voice=%s)", chosen, self.config.voice)
             if chosen == "Hindi":
                 reply = f"ठीक है {self.config.user_name}, अब मैं हिंदी में बात करूँगी।"
             elif chosen == "Urdu":
-                reply = f"ٹھیک ہے {self.config.user_name}، اب میں اردو میں بات کروں گی۔"
+                if switched_urdu_voice:
+                    reply = f"ٹھیک ہے {self.config.user_name}، اب میں عظمیٰ کی خالص اردو آواز میں بات کروں گی۔"
+                else:
+                    reply = f"ٹھیک ہے {self.config.user_name}، اب میں اردو میں بات کروں گی۔"
             elif chosen in {"Arabic", "Egyptian Arabic"}:
                 reply = f"تمام يا {self.config.user_name}، هتكلم معاك بالعربي دلوقتي."
             elif chosen == "Hinglish":
@@ -671,7 +703,7 @@ class LumasController:
                 if key:
                     self.select_voice(key)
                     return True
-            if "voice" in low or "accent" in low or re.search(r"\b(?:switch|use|select|pick)\s+(?:to\s+)?(?:salma|noura|noora|layla|noor|nur|gul|ava|natasha|michelle|emma|aria|sonia|libby|emily|clara|neerja|swara|jenny|ana|anna)\b", low):
+            if "voice" in low or "accent" in low or re.search(r"\b(?:switch|use|select|pick)\s+(?:to\s+)?(?:salma|noura|noora|layla|noor|nur|uzma|gul|ava|natasha|michelle|emma|aria|sonia|libby|emily|clara|neerja|swara|jenny|ana|anna)\b", low):
                 key = self._resolve_voice_key(low)
                 if key:
                     self.select_voice(key)
@@ -717,6 +749,8 @@ class LumasController:
                 self.signals.voice_preview_update.emit(status, card)
                 if key == "swara" and self.config.reply_language == "Hindi":
                     sample = f"नमस्ते {user_n}, मैं स्वरा हूँ।"
+                elif key == "uzma":
+                    sample = f"السلام علیکم {user_n}، میں عظمیٰ ہوں، خالص اردو میں بات کر رہی ہوں۔"
                 elif key == "gul" and self.config.reply_language == "Urdu":
                     sample = f"السلام علیکم {user_n}، میں گل ہوں۔"
                 elif info.get("sample"):
@@ -765,6 +799,8 @@ class LumasController:
         short_name = info["label"].split("—")[0].strip()
         if voice_key == "swara" and self.config.reply_language == "Hindi":
             reply = f"नमस्ते {self.config.user_name}! अब मैं स्वरा की आवाज़ में बोल रही हूँ।"
+        elif voice_key == "uzma":
+            reply = f"السلام علیکم {self.config.user_name}، اب میں عظمیٰ کی خالص اردو آواز میں بات کر رہی ہوں۔"
         elif voice_key == "gul" and self.config.reply_language == "Urdu":
             reply = f"السلام علیکم {self.config.user_name}، اب میں گل کی آواز میں بول رہی ہوں۔"
         elif voice_key in {"noor", "noor_warm"}:
@@ -784,59 +820,120 @@ class LumasController:
         appdata = os.environ.get("APPDATA", "")
         return Path(appdata) / r"Microsoft\Windows\Start Menu\Programs\Startup\Lumas AI Assistant.lnk"
 
+    @staticmethod
+    def _startup_launch_command() -> tuple[Path, str, Path, str]:
+        if IS_FROZEN:
+            target = Path(sys.executable).resolve()
+            args_str = "--background"
+            workdir = target.parent
+            reg_cmd = f'"{target}" --background'
+        else:
+            base = Path(__file__).resolve().parent.parent
+            venv_pyw = base / ".venv" / "Scripts" / "pythonw.exe"
+            target = venv_pyw if venv_pyw.exists() else Path(sys.executable).resolve()
+            main_py = base / "main.py"
+            args_str = f'"{main_py}" --background'
+            workdir = base
+            reg_cmd = f'"{target}" "{main_py}" --background'
+        return target, args_str, workdir, reg_cmd
+
+    @staticmethod
+    def _is_autostart_reg_enabled() -> bool:
+        if sys.platform != "win32":
+            return False
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_REG_PATH, 0, winreg.KEY_READ) as key:
+                val, _ = winreg.QueryValueEx(key, STARTUP_REG_NAME)
+                return bool(str(val or "").strip())
+        except OSError:
+            return False
+        except Exception:
+            return False
+
     def _is_autostart_enabled(self) -> bool:
-        return self._startup_shortcut_path().exists() or self._legacy_startup_shortcut_path().exists()
+        return (
+            self._is_autostart_reg_enabled()
+            or self._startup_shortcut_path().exists()
+            or self._legacy_startup_shortcut_path().exists()
+        )
 
     def set_autostart(self, enabled: bool) -> None:
-        if enabled == self._is_autostart_enabled():
-            return
-        self.toggle_autostart()
-
-    def toggle_autostart(self) -> None:
         lnk = self._startup_shortcut_path()
         legacy = self._legacy_startup_shortcut_path()
-        if lnk.exists() or legacy.exists():
+        actual = False
+        if not enabled:
+            if sys.platform == "win32":
+                try:
+                    import winreg
+
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
+                        try:
+                            winreg.DeleteValue(key, STARTUP_REG_NAME)
+                        except FileNotFoundError:
+                            pass
+                except OSError:
+                    pass
+                except Exception as exc:
+                    log.warning("Could not remove startup registry entry: %s", exc)
+            for p in (lnk, legacy):
+                try:
+                    if p.exists():
+                        p.unlink()
+                except Exception as exc:
+                    log.warning("Could not remove startup shortcut %s: %s", p, exc)
+            actual = self._is_autostart_enabled()
+            self.autostart_action.setChecked(actual)
+            if self.setup_window is not None:
+                self.setup_window.sync_autostart(actual)
+            self.tray.showMessage(APP_NAME, "Run on Windows Startup disabled.", QSystemTrayIcon.MessageIcon.Information, 2500)
+            return
+
+        target, args_str, workdir, reg_cmd = self._startup_launch_command()
+        reg_ok = False
+        if sys.platform == "win32":
             try:
-                if lnk.exists():
-                    lnk.unlink()
-                if legacy.exists():
-                    legacy.unlink()
-                self.autostart_action.setChecked(False)
-                self.tray.showMessage(APP_NAME, "Auto-start with Windows disabled.", QSystemTrayIcon.MessageIcon.Information, 2500)
+                import winreg
+
+                with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, STARTUP_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
+                    winreg.SetValueEx(key, STARTUP_REG_NAME, 0, winreg.REG_SZ, reg_cmd)
+                reg_ok = True
             except Exception as exc:
-                log.warning("Could not remove startup shortcut: %s", exc)
-        else:
-            try:
-                if IS_FROZEN:
-                    target = Path(sys.executable).resolve()
-                    args_str = "--background"
-                    workdir = target.parent
-                else:
-                    base = Path(__file__).resolve().parent.parent
-                    target = base / ".venv" / "Scripts" / "pythonw.exe"
-                    main_py = base / "main.py"
-                    args_str = f'"{main_py}" --background'
-                    workdir = base
-                ps = (
-                    f"$wsh = New-Object -ComObject WScript.Shell; "
-                    f"$sc = $wsh.CreateShortcut('{str(lnk)}'); "
-                    f"$sc.TargetPath = '{str(target)}'; "
-                    f"$sc.Arguments = '{args_str}'; "
-                    f"$sc.WorkingDirectory = '{str(workdir)}'; "
-                    f"$sc.Description = '{APP_NAME} Floating Voice Assistant'; "
-                    f"$sc.Save()"
-                )
-                subprocess.run(
-                    ["powershell", "-NoProfile", "-Command", ps],
-                    capture_output=True,
-                    creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-                )
-                enabled = lnk.exists()
-                self.autostart_action.setChecked(enabled)
-                if enabled:
-                    self.tray.showMessage(APP_NAME, "Auto-start with Windows enabled!", QSystemTrayIcon.MessageIcon.Information, 2500)
-            except Exception as exc:
-                log.warning("Could not create startup shortcut: %s", exc)
+                log.warning("Could not write startup registry entry: %s", exc)
+
+        # Also maintain Startup folder shortcut & remove any legacy pre-v2 link
+        try:
+            lnk.parent.mkdir(parents=True, exist_ok=True)
+            if legacy.exists():
+                legacy.unlink()
+            esc = lambda s: str(s).replace("'", "''")
+            ps = (
+                f"$wsh = New-Object -ComObject WScript.Shell; "
+                f"$sc = $wsh.CreateShortcut('{esc(lnk)}'); "
+                f"$sc.TargetPath = '{esc(target)}'; "
+                f"$sc.Arguments = '{esc(args_str)}'; "
+                f"$sc.WorkingDirectory = '{esc(workdir)}'; "
+                f"$sc.Description = '{esc(APP_NAME)} Floating Voice Assistant'; "
+                f"$sc.Save()"
+            )
+            subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps],
+                capture_output=True,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+            )
+        except Exception as exc:
+            log.warning("Could not create startup shortcut: %s", exc)
+
+        actual = reg_ok or lnk.exists()
+        self.autostart_action.setChecked(actual)
+        if self.setup_window is not None:
+            self.setup_window.sync_autostart(actual)
+        if actual:
+            self.tray.showMessage(APP_NAME, "Run on Windows Startup enabled!", QSystemTrayIcon.MessageIcon.Information, 2500)
+
+    def toggle_autostart(self) -> None:
+        self.set_autostart(not self._is_autostart_enabled())
 
     def clear_memory(self) -> None:
         self.ai.clear_history()

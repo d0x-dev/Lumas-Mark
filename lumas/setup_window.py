@@ -989,6 +989,7 @@ class OnboardingDialog(QDialog):
         self.reply_lang_combo = QComboBox()
         self.reply_lang_combo.addItems(REPLY_LANGUAGES)
         self.reply_lang_combo.setCurrentText(self.config.reply_language)
+        self.reply_lang_combo.currentTextChanged.connect(self._on_ob_lang_changed)
         self.reply_lang_combo.setFixedWidth(220)
         lang_row.addWidget(self.reply_lang_combo)
         cl.addLayout(lang_row)
@@ -1127,10 +1128,16 @@ class OnboardingDialog(QDialog):
         cl.addWidget(_make_setting_row("Desktop Control & OCR", "Allow opening/closing apps, clicking text & reading screen.", self.ob_pc_sw))
         cl.addWidget(_make_divider())
         self.ob_autostart_sw = ToggleSwitch(True)
-        cl.addWidget(_make_setting_row("Start Automatically with Windows", "Listen silently in standby after reboot.", self.ob_autostart_sw))
+        cl.addWidget(_make_setting_row("Run on Windows Startup", "Register in Windows Startup apps to listen silently in standby after reboot.", self.ob_autostart_sw))
         lay.addWidget(card)
         lay.addStretch(1)
         return w
+
+    def _on_ob_lang_changed(self, lang: str) -> None:
+        if lang == "Urdu" and hasattr(self, "ob_voice_combo"):
+            idx = self.ob_voice_combo.findData("uzma")
+            if idx >= 0:
+                self.ob_voice_combo.setCurrentIndex(idx)
 
     def _on_preset_changed(self, _idx: int) -> None:
         pid = self.prov_combo.currentData()
@@ -1379,9 +1386,38 @@ class LumasMarkSetupWindow(QWidget):
         self._pages: Dict[str, QWidget] = {}
         self._auto_fetched_pids: set[str] = set()
         self._all_fetched_models: List[str] = []
+        self._syncing_autostart = False
 
         self._build_shell()
         self._select_page("overview")
+
+    def sync_autostart(self, enabled: bool) -> None:
+        """Keep all Run on Windows Startup toggles synced across Overview, General & Permissions."""
+        self._syncing_autostart = True
+        try:
+            for attr in ("ov_autostart_sw", "gen_autostart", "perm_autostart_sw"):
+                sw = getattr(self, attr, None)
+                if sw is not None and sw.isChecked() != enabled:
+                    sw.setChecked(enabled)
+            if hasattr(self, "ov_autostart_lbl"):
+                self.ov_autostart_lbl.setText(
+                    "Enabled — starts silently in standby after reboot (visible in Task Manager → Startup apps)."
+                    if enabled
+                    else "Disabled — turn on to launch automatically when you sign in to Windows."
+                )
+        finally:
+            self._syncing_autostart = False
+
+    def _on_autostart_switch_changed(self, checked: bool) -> None:
+        if self._syncing_autostart:
+            return
+        self.sync_autostart(checked)
+        self.autostart_toggled.emit(checked)
+        if hasattr(self, "footer_status"):
+            self.footer_status.setText(
+                "Run on Windows Startup enabled." if checked else "Run on Windows Startup disabled."
+            )
+            self.footer_status.setStyleSheet(f"font-size: 12px; color: {PALETTE['white']};")
 
     def sync_from_config(self) -> None:
         """Keep open Settings window controls synced whenever voice/settings change by voice command."""
@@ -1411,6 +1447,7 @@ class LumasMarkSetupWindow(QWidget):
             self.lis_barge_sw.setChecked(self.config.enable_barge_in)
         if hasattr(self, "lis_wake_sw"):
             self.lis_wake_sw.setChecked(self.config.enable_wake_word)
+        self.sync_autostart(self._is_autostart_fn())
         if hasattr(self, "ov_cards"):
             self._refresh_overview_cards()
 
@@ -1621,6 +1658,32 @@ class LumasMarkSetupWindow(QWidget):
         qal.addLayout(qrow)
         lay.addWidget(qa_card)
 
+        auto_on = self._is_autostart_fn()
+        st_card, stl = _make_card()
+        self.ov_autostart_sw = ToggleSwitch(auto_on)
+        self.ov_autostart_sw.toggled.connect(self._on_autostart_switch_changed)
+        ov_ctrl = QWidget()
+        ocl = QHBoxLayout(ov_ctrl)
+        ocl.setContentsMargins(0, 0, 0, 0)
+        ocl.setSpacing(10)
+        win_st_btn = QPushButton("Open Startup Apps")
+        win_st_btn.clicked.connect(lambda: _open_uri("ms-settings:startupapps"))
+        ocl.addWidget(win_st_btn)
+        ocl.addWidget(self.ov_autostart_sw)
+        stl.addWidget(
+            _make_setting_row(
+                "Run on Windows Startup",
+                "Launch silently in standby on boot so wake words keep working right after reboot.",
+                ov_ctrl,
+            )
+        )
+        self.ov_autostart_lbl = QLabel("")
+        self.ov_autostart_lbl.setWordWrap(True)
+        self.ov_autostart_lbl.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']};")
+        stl.addWidget(self.ov_autostart_lbl)
+        lay.addWidget(st_card)
+        self.sync_autostart(auto_on)
+
         tips_card, tl = _make_card()
         th = QLabel("Tips & Shortcuts")
         th.setStyleSheet(f"font-size: 15px; font-weight: 600; color: {PALETTE['white']};")
@@ -1650,6 +1713,7 @@ class LumasMarkSetupWindow(QWidget):
         self.ov_cards["provider"].setText(f"{p.get('name', '—')}\n{mdl}")
         self.ov_cards["voice"].setText(v_short)
         self.ov_cards["shazam"].setText("Enabled" if self.config.enable_song_recognition else "Disabled")
+        self.sync_autostart(self._is_autostart_fn())
 
     # ── Page 2: Profile & Identity ────────────────────────────────────────
     def _build_profile_page(self) -> QWidget:
@@ -1674,7 +1738,7 @@ class LumasMarkSetupWindow(QWidget):
         self.prof_reply_lang.addItems(REPLY_LANGUAGES)
         self.prof_reply_lang.setCurrentText(self.config.reply_language)
         self.prof_reply_lang.setFixedWidth(280)
-        cl.addWidget(_make_setting_row("Reply Language Lock", "Lumas always replies in this language unless you ask her to switch.", self.prof_reply_lang))
+        cl.addWidget(_make_setting_row("Reply Language Lock", "Lumas always replies in this language unless asked to switch. Selecting Urdu auto-switches to Uzma (ur-PK-UzmaNeural).", self.prof_reply_lang))
         cl.addWidget(_make_divider())
 
         cl.addWidget(_make_setting_row("Developer / Creator", "Fixed creator credit for Lumas Mark.", _badge_label(DEVELOPER_NAME)))
@@ -1692,7 +1756,8 @@ class LumasMarkSetupWindow(QWidget):
 
         card, cl = _make_card()
         self.gen_autostart = ToggleSwitch(self._is_autostart_fn())
-        cl.addWidget(_make_setting_row("Start Automatically with Windows", "Launch silently after PC reboot so wake words keep working.", self.gen_autostart))
+        self.gen_autostart.toggled.connect(self._on_autostart_switch_changed)
+        cl.addWidget(_make_setting_row("Run on Windows Startup", "Register in Windows Startup apps (Task Manager) and Startup folder to listen silently after reboot.", self.gen_autostart))
         cl.addWidget(_make_divider())
 
         self.gen_silent_start = ToggleSwitch(self.config.start_silently)
@@ -2075,7 +2140,7 @@ class LumasMarkSetupWindow(QWidget):
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(36, 28, 36, 32)
         lay.setSpacing(16)
-        lay.addWidget(_section_heading("Voice & Live Preview", "All 19 neural female voices across accents — exact voice preview with instant cancellation."))
+        lay.addWidget(_section_heading("Voice & Live Preview", f"All {len(VOICE_PACKS)} neural female voices across accents — includes native Pakistani Urdu (Uzma) with exact preview."))
 
         card, cl = _make_card()
         vrow = QHBoxLayout()
@@ -2519,6 +2584,19 @@ class LumasMarkSetupWindow(QWidget):
 
         cl.addWidget(_make_setting_row("Screen Capture & OCR", "Windows 10/11 OCR & mss screen capture.", _badge_label("Ready", inverted=True)))
         cl.addWidget(_make_divider())
+
+        perm_st_ctrl = QWidget()
+        psl = QHBoxLayout(perm_st_ctrl)
+        psl.setContentsMargins(0, 0, 0, 0)
+        psl.setSpacing(8)
+        perm_st_btn = QPushButton("Open Startup Apps")
+        perm_st_btn.clicked.connect(lambda: _open_uri("ms-settings:startupapps"))
+        psl.addWidget(perm_st_btn)
+        self.perm_autostart_sw = ToggleSwitch(self._is_autostart_fn())
+        self.perm_autostart_sw.toggled.connect(self._on_autostart_switch_changed)
+        psl.addWidget(self.perm_autostart_sw)
+        cl.addWidget(_make_setting_row("Run on Windows Startup", "Writes HKCU Run entry + Startup shortcut so Lumas Mark appears in Task Manager → Startup apps.", perm_st_ctrl))
+        cl.addWidget(_make_divider())
         cl.addWidget(_make_setting_row("Global Hotkey", "Alt+L show/hide toggle registered via Win32 RegisterHotKey.", _badge_label("Alt + L")))
         cl.addWidget(_make_divider())
 
@@ -2612,7 +2690,9 @@ class LumasMarkSetupWindow(QWidget):
         m2d = QLabel(
             "• Pure Apple-styled monochrome Black, White & Silver interface with animated pill toggles\n"
             "• Live status & tool verification (checks active voice, provider, model & settings before speaking)\n"
-            "• Low-latency warm-loop neural TTS with instant cancellation & exact voice preview (19 voices)\n"
+            "• Low-latency warm-loop neural TTS with instant cancellation & exact voice preview (20 voices)\n"
+            "• Native Pakistani Urdu (Uzma — ur-PK-UzmaNeural) & Indian Urdu (Gul) — never Egyptian Arabic for Urdu\n"
+            "• Visible Run on Windows Startup toggle on Overview, General & Permissions (Task Manager + Startup folder)\n"
             "• Auto-loading click-to-select model lists across Onboarding, Provider Editor & Models page\n"
             "• English lock with on-demand Hindi / Hinglish / Urdu / Arabic switching\n"
             "• Real-time partial transcription, sensitive English/Hindi barge-in & Shazam song recognition\n"
@@ -2677,6 +2757,18 @@ class LumasMarkSetupWindow(QWidget):
             self.config.voice = VOICE_PACKS[vkey]["id"]
         self.config.voice_rate = f"{self.v_rate_slider.value():+d}%"
         self.config.voice_pitch = f"{self.v_pitch_slider.value():+d}Hz"
+        if self.config.reply_language == "Urdu" and not self.config.voice.startswith("ur-"):
+            uzma = VOICE_PACKS["uzma"]
+            self.config.voice = uzma["id"]
+            self.config.voice_rate = uzma["rate"]
+            self.config.voice_pitch = uzma["pitch"]
+            idx = self.voice_combo.findData("uzma")
+            if idx >= 0:
+                self.voice_combo.blockSignals(True)
+                self.voice_combo.setCurrentIndex(idx)
+                self.voice_combo.blockSignals(False)
+            self.v_rate_slider.setValue(self._parse_signed_int(uzma["rate"], -4))
+            self.v_pitch_slider.setValue(self._parse_signed_int(uzma["pitch"], 0))
         self.config.phrase_pause_ms = int(self.v_phrase_pause.value())
         self.config.sentence_pause_ms = int(self.v_sent_pause.value())
         self.config.auto_route_indic_voice = self.v_autoroute_sw.isChecked()

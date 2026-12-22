@@ -34,11 +34,21 @@ FINAL_TAIL_PAD_MS = 100
 
 HINDI_VOICE_ID = "hi-IN-SwaraNeural"
 URDU_VOICE_ID = "ur-PK-UzmaNeural"
+URDU_FALLBACK_ID = "ur-IN-GulNeural"
 MULTILINGUAL_PRIMARY_ID = "en-US-AvaMultilingualNeural"
 MULTILINGUAL_FALLBACK_ID = "en-US-EmmaMultilingualNeural"
 
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
 _ARABIC_URDU_RE = re.compile(r"[\u0600-\u06FF]")
+# Letters used in Urdu Nastaliq script but not standard Arabic (distinguishes Urdu from Egyptian Arabic)
+_URDU_UNIQUE_RE = re.compile(
+    r"[\u0679\u0688\u0691\u06BA\u06D2\u067E\u0686\u0698\u06AF\u06BE\u06C1\u06C2\u06A9\u06CC\u0626\u0624]"
+)
+_URDU_STRONG_WORDS = {
+    "assalam", "alaikum", "walaikum", "shukriya", "janab", "zindagi", "bataiye",
+    "kijiye", "urdu", "khuda", "hafiz", "mehfil", "sukoon", "mohabbat", "shairi",
+    "shayari", "paigham", "waqt", "hazir", "khairiyat", "mashaallah", "inshallah",
+}
 _HINGLISH_WORDS = {
     "namaste", "namaskar", "kya", "kaise", "kaisa", "kaisi", "hoon", "hun", "hain", "hai",
     "nahi", "nahin", "mein", "mera", "meri", "mere", "tera", "teri", "aap", "aapka", "aapki",
@@ -55,22 +65,29 @@ def _is_multilingual_voice(voice_id: str) -> bool:
     return "multilingual" in (voice_id or "").lower()
 
 
-def _pick_voice_for_chunk(chunk_text: str, default_voice: str) -> str:
-    """Keep vocal personality consistent for multilingual/Arabic voices; auto-route Hindi/Urdu when needed."""
+def _pick_voice_for_chunk(chunk_text: str, default_voice: str, reply_language: str = "") -> str:
+    """Keep vocal personality consistent while ALWAYS routing Urdu text/language to native Urdu TTS."""
+    if default_voice.startswith("ur-"):
+        return default_voice
+    lang_low = (reply_language or "").strip().lower()
+    has_urdu_unique = bool(_URDU_UNIQUE_RE.search(chunk_text))
+    has_arabic_script = bool(_ARABIC_URDU_RE.search(chunk_text))
+
+    # Never speak Urdu script or Urdu-locked replies with Egyptian Arabic or US multilingual voices!
+    if has_urdu_unique or lang_low == "urdu":
+        return URDU_VOICE_ID
+    if has_arabic_script:
+        if lang_low.startswith(("arabic", "egyptian")) or default_voice.startswith("ar-"):
+            return default_voice
+        return URDU_VOICE_ID
+    if _DEVANAGARI_RE.search(chunk_text):
+        return default_voice if _is_multilingual_voice(default_voice) else HINDI_VOICE_ID
+    words = re.findall(r"[a-z]+", chunk_text.lower())
+    if not lang_low.startswith(("arabic", "egyptian", "hindi")):
+        if sum(1 for w in words if w in _URDU_STRONG_WORDS) >= 2:
+            return URDU_VOICE_ID
     if _is_multilingual_voice(default_voice):
         return default_voice
-    if default_voice.startswith("ar-"):
-        if _DEVANAGARI_RE.search(chunk_text):
-            return HINDI_VOICE_ID
-        words = re.findall(r"[a-z]+", chunk_text.lower())
-        if sum(1 for w in words if w in _HINGLISH_WORDS) >= 2:
-            return HINDI_VOICE_ID
-        return default_voice
-    if _DEVANAGARI_RE.search(chunk_text):
-        return HINDI_VOICE_ID
-    if _ARABIC_URDU_RE.search(chunk_text):
-        return URDU_VOICE_ID
-    words = re.findall(r"[a-z]+", chunk_text.lower())
     if sum(1 for w in words if w in _HINGLISH_WORDS) >= 2:
         return HINDI_VOICE_ID
     return default_voice
@@ -363,11 +380,12 @@ class NeuralTTSEngine:
         seq: int,
         allow_fallback: bool = True,
         auto_route: bool = True,
+        reply_language: str = "",
     ) -> Tuple[Optional[np.ndarray], Optional[str]]:
         if self._is_cancelled(seq):
             return None, None
         chosen_voice = (
-            _pick_voice_for_chunk(chunk_text, voice)
+            _pick_voice_for_chunk(chunk_text, voice, reply_language)
             if (auto_route and allow_fallback)
             else voice
         )
@@ -377,11 +395,14 @@ class NeuralTTSEngine:
             return cached, None
 
         candidates = [chosen_voice]
+        lang_low = (reply_language or "").strip().lower()
         if allow_fallback:
-            if _DEVANAGARI_RE.search(chunk_text):
-                fallbacks = (MULTILINGUAL_PRIMARY_ID, MULTILINGUAL_FALLBACK_ID, HINDI_VOICE_ID)
+            if chosen_voice.startswith("ur-") or _URDU_UNIQUE_RE.search(chunk_text) or lang_low == "urdu":
+                fallbacks = (URDU_VOICE_ID, URDU_FALLBACK_ID, MULTILINGUAL_PRIMARY_ID, MULTILINGUAL_FALLBACK_ID)
+            elif _DEVANAGARI_RE.search(chunk_text):
+                fallbacks = (HINDI_VOICE_ID, MULTILINGUAL_PRIMARY_ID, MULTILINGUAL_FALLBACK_ID)
             elif _ARABIC_URDU_RE.search(chunk_text):
-                fallbacks = (MULTILINGUAL_PRIMARY_ID, MULTILINGUAL_FALLBACK_ID, URDU_VOICE_ID)
+                fallbacks = (URDU_VOICE_ID, URDU_FALLBACK_ID, MULTILINGUAL_PRIMARY_ID, MULTILINGUAL_FALLBACK_ID)
             else:
                 fallbacks = (MULTILINGUAL_PRIMARY_ID, MULTILINGUAL_FALLBACK_ID, HINDI_VOICE_ID)
             for fb in fallbacks:
@@ -446,13 +467,15 @@ class NeuralTTSEngine:
         rate = rate_override if rate_override is not None else self.config.voice_rate
         pitch = pitch_override if pitch_override is not None else self.config.voice_pitch
         auto_route = bool(getattr(self.config, "auto_route_indic_voice", True)) and allow_fallback
+        reply_language = str(getattr(self.config, "reply_language", "") or "")
+        effective_voice = _pick_voice_for_chunk(spoken, voice, reply_language) if auto_route else voice
         log.info(
-            "Speaking [seq=%d, voice=%s, rate=%s, pitch=%s, fallback=%s]: %s",
-            seq, voice, rate, pitch, allow_fallback, spoken[:80],
+            "Speaking [seq=%d, voice=%s, routed=%s, lang=%s, rate=%s, pitch=%s, fallback=%s]: %s",
+            seq, voice, effective_voice, reply_language or "auto", rate, pitch, allow_fallback, spoken[:80],
         )
 
-        # Fast path: exact cached greeting/preview starts synthesis immediately without waiting
-        exact_key = (voice, rate, pitch, spoken)
+        # Fast path: exact cached greeting/preview starts playback immediately without waiting
+        exact_key = (effective_voice, rate, pitch, spoken)
         cached_exact = self._cache_get(exact_key)
         if cached_exact is not None:
             self._play_single_pcm_when_ready(cached_exact, seq, FINAL_TAIL_PAD_MS)
@@ -472,6 +495,7 @@ class NeuralTTSEngine:
             pcm, err = self._fetch_chunk_pcm(
                 chunk_text, voice, rate, pitch, seq,
                 allow_fallback=allow_fallback, auto_route=auto_route,
+                reply_language=reply_language,
             )
             if self._is_cancelled(seq):
                 return
@@ -488,7 +512,7 @@ class NeuralTTSEngine:
                 (
                     pool.submit(
                         self._fetch_chunk_pcm, c, voice, rate, pitch, seq,
-                        allow_fallback, auto_route,
+                        allow_fallback, auto_route, reply_language,
                     ),
                     pause_ms,
                 )

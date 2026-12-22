@@ -13,7 +13,7 @@ on:
       version:
         description: "Release version tag (used when create_release is true)"
         type: string
-        default: "2.2.0"
+        default: "2.3.0"
 
 permissions:
   contents: write
@@ -22,7 +22,7 @@ jobs:
   build-windows:
     runs-on: windows-latest
     env:
-      APP_VERSION: ${{ inputs.version || '2.2.0' }}
+      APP_VERSION: ${{ inputs.version || '2.3.0' }}
 
     steps:
       - name: Checkout repository
@@ -53,8 +53,18 @@ jobs:
           from lumas.bubble_window import LumasBubbleWindow
           from lumas.setup_window import LumasMarkSetupWindow, OnboardingDialog, ProviderEditorDialog
 
-          # 1. Verify UI renders cleanly (Apple monochrome, escaped & labels, model lists)
+          # 1. Verify UI renders cleanly (Apple monochrome, escaped & labels, Run on Startup toggles, Urdu routing)
           cfg = LumasConfig()
+          from lumas.tts_engine import _pick_voice_for_chunk
+          assert len(VOICE_PACKS) == 20 and "uzma" in VOICE_PACKS, f"Expected 20 voices with uzma, got {len(VOICE_PACKS)}"
+          assert _pick_voice_for_chunk("السلام علیکم، میں عظمیٰ ہوں۔", "ar-EG-SalmaNeural", "English") == "ur-PK-UzmaNeural"
+          assert _pick_voice_for_chunk("ٹھیک ہے، اب میں اردو میں بات کروں گی۔", "en-US-AvaMultilingualNeural", "English") == "ur-PK-UzmaNeural"
+          assert _pick_voice_for_chunk("Hello Furqaan", "ar-EG-SalmaNeural", "Urdu") == "ur-PK-UzmaNeural"
+          assert _pick_voice_for_chunk("Hello Furqaan", "ur-IN-GulNeural", "Urdu") == "ur-IN-GulNeural"
+          assert _pick_voice_for_chunk("Hello Furqaan", "ar-EG-SalmaNeural", "English") == "ar-EG-SalmaNeural"
+          assert _pick_voice_for_chunk("تمام يا فندم، عامل إيه؟", "ar-EG-SalmaNeural", "Arabic") == "ar-EG-SalmaNeural"
+          print("URDU ROUTING OK: native ur-PK-UzmaNeural enforced (never Egyptian Arabic).")
+
           app = QApplication([])
           bw = LumasBubbleWindow()
           for td in BUBBLE_THEMES.values():
@@ -68,20 +78,22 @@ jobs:
           sw = LumasMarkSetupWindow(cfg)
           for _g, pid, _lbl in sw.NAV_ITEMS:
               sw._select_page(pid)
+          assert hasattr(sw, "ov_autostart_sw") and hasattr(sw, "gen_autostart") and hasattr(sw, "perm_autostart_sw")
           assert "&&" in sw._nav_buttons["profile"].text(), "Mnemonic & not escaped!"
-          print(f"UI OK: {len(sw.NAV_ITEMS)} pages, 3 onboarding steps, 3 monochrome themes, provider modal.")
+          print(f"UI OK: {len(sw.NAV_ITEMS)} pages, 3 onboarding steps, 3 Run-on-Startup toggles, 3 monochrome themes.")
 
           # 2. Live check distinct Edge Neural voices (retry once; tolerate Azure runner IP throttling)
           async def check_voices():
               hashes = {}
-              sample_keys = ["salma", "noura", "noor", "siri_us", "siri_au", "sonia", "swara", "gul", "ana"]
+              sample_keys = ["salma", "noura", "noor", "siri_us", "siri_au", "sonia", "swara", "uzma", "gul", "ana"]
               for k in sample_keys:
                   info = VOICE_PACKS[k]
                   vid = info["id"]
+                  sample_txt = "السلام علیکم، میں عظمیٰ ہوں۔" if k == "uzma" else "Hello, voice test."
                   buf = bytearray()
                   for attempt in range(2):
                       try:
-                          c = edge_tts.Communicate(text="Hello, voice test.", voice=vid, rate=info["rate"], pitch=info["pitch"])
+                          c = edge_tts.Communicate(text=sample_txt, voice=vid, rate=info["rate"], pitch=info["pitch"])
                           buf = bytearray()
                           async for ch in c.stream():
                               if ch["type"] == "audio":

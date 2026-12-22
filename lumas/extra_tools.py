@@ -234,7 +234,7 @@ EXTRA_OPENAI_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "set_voice",
-            "description": "Switch Lumas's active neural speaking voice live and save it to settings. Supports voice names ('Swara', 'Salma', 'Noor', 'Sonia', 'Ava', 'Natasha', 'Libby', 'Emily', 'Clara', 'Neerja', 'Gul', 'Michelle', 'Emma', 'Aria', 'Jenny', 'Ana', 'Noura', 'Layla'), accents ('british', 'hindi', 'urdu', 'egyptian', 'australian', 'indian'), or 'next'.",
+            "description": "Switch Lumas's active neural speaking voice live and save it to settings. Supports voice names ('Uzma', 'Swara', 'Salma', 'Noor', 'Sonia', 'Ava', 'Natasha', 'Libby', 'Emily', 'Clara', 'Neerja', 'Gul', 'Michelle', 'Emma', 'Aria', 'Jenny', 'Ana', 'Noura', 'Layla'), accents ('urdu', 'pakistani', 'british', 'hindi', 'egyptian', 'australian', 'indian'), or 'next'.",
             "parameters": {
                 "type": "object",
                 "properties": {
