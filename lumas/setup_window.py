@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -47,9 +48,12 @@ from lumas.config import (
     APP_NAME,
     APP_VERSION,
     BUBBLE_THEMES,
+    CUSTOM_VOICE_METHODS,
+    CUSTOM_VOICE_PREFIX,
     DATA_DIR,
     DEFAULT_DATA_SOURCES,
     DEVELOPER_NAME,
+    GEMINI_TTS_VOICES,
     GITHUB_REPO_URL,
     LOG_PATH,
     MODEL_NAME,
@@ -64,10 +68,15 @@ from lumas.config import (
     VOICE_PACKS,
     WAKE_PHRASES,
     LumasConfig,
+    custom_voice_method_badge,
+    get_custom_voice_by_id,
+    get_voice_display,
     make_custom_provider,
+    make_custom_voice,
 )
 from lumas.extra_tools import test_data_source
 from lumas.music_recognizer import list_input_devices
+from lumas.tts_engine import list_all_edge_voices, list_elevenlabs_voices
 
 log = logging.getLogger(__name__)
 
@@ -818,6 +827,763 @@ class ProviderEditorDialog(QDialog):
         self.accept()
 
 
+class _VoiceModalSignals(QObject):
+    voices_loaded = pyqtSignal(str, list, str)  # (kind, items, err)
+    preview_done = pyqtSignal(bool, str)
+
+
+class CustomVoiceEditorDialog(QDialog):
+    """Apple monochrome modal to add/edit custom voice models using 6 methods (like custom AI models)."""
+
+    def __init__(
+        self,
+        voice: Optional[Dict[str, Any]] = None,
+        tts: Any = None,
+        user_name: str = DEVELOPER_NAME,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.tts = tts
+        self._user_name = (user_name or DEVELOPER_NAME).strip() or DEVELOPER_NAME
+        self._is_new = voice is None
+        self.voice: Dict[str, Any] = copy.deepcopy(voice) if voice else make_custom_voice("edge_neural", "")
+        self._method = str(self.voice.get("method") or "edge_neural")
+        if self._method not in {m["id"] for m in CUSTOM_VOICE_METHODS}:
+            self._method = "edge_neural"
+        self._edge_catalog: List[Dict[str, str]] = []
+        self._el_catalog: List[Dict[str, str]] = []
+        self._sigs = _VoiceModalSignals()
+        self._sigs.voices_loaded.connect(self._on_voices_loaded)
+        self._sigs.preview_done.connect(self._on_preview_done)
+
+        title_base = "Add Custom Voice Model" if self._is_new else f"Configure {self.voice.get('name', 'Voice')}"
+        self.setWindowTitle(f"{title_base} — {APP_NAME}")
+        self.setWindowIcon(_load_app_icon())
+        self.setObjectName("RootShell")
+        self.setMinimumSize(690, 650)
+        self.setStyleSheet(APPLE_QSS)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 20, 24, 20)
+        lay.setSpacing(12)
+
+        hdr = QLabel(title_base)
+        hdr.setStyleSheet(f"font-size: 18px; font-weight: 650; color: {PALETTE['white']};")
+        lay.addWidget(hdr)
+
+        # Common fields: Display Name + Method pills
+        top_form = QFormLayout()
+        top_form.setSpacing(8)
+        self.name_edit = QLineEdit(str(self.voice.get("name", "")))
+        self.name_edit.setPlaceholderText("e.g. Asad Urdu, Gemini Kore, My ElevenLabs Clone, Piper Local")
+        top_form.addRow("Display Name:", self.name_edit)
+        lay.addLayout(top_form)
+
+        pill_row = QHBoxLayout()
+        pill_row.setSpacing(6)
+        self._method_btns: Dict[str, QPushButton] = {}
+        for meta in CUSTOM_VOICE_METHODS:
+            b = QPushButton(_esc_amp(meta["badge"]))
+            b.setObjectName("PillBtn")
+            b.setProperty("active", "true" if meta["id"] == self._method else "false")
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _c, mid=meta["id"]: self._select_method(mid))
+            pill_row.addWidget(b)
+            self._method_btns[meta["id"]] = b
+        pill_row.addStretch(1)
+        lay.addLayout(pill_row)
+
+        self.method_desc_lbl = QLabel("")
+        self.method_desc_lbl.setWordWrap(True)
+        self.method_desc_lbl.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']};")
+        lay.addWidget(self.method_desc_lbl)
+
+        # Stacked forms for all 6 methods
+        card, cl = _make_card()
+        self.method_stack = QStackedWidget()
+        self._method_indices: Dict[str, int] = {}
+        builders = [
+            ("edge_neural", self._build_edge_form),
+            ("openai_tts", self._build_openai_form),
+            ("elevenlabs", self._build_elevenlabs_form),
+            ("gemini_tts", self._build_gemini_form),
+            ("custom_http", self._build_http_form),
+            ("local_cmd", self._build_local_cmd_form),
+        ]
+        for idx, (mid, fn) in enumerate(builders):
+            self._method_indices[mid] = idx
+            self.method_stack.addWidget(fn())
+        cl.addWidget(self.method_stack)
+        lay.addWidget(card, 1)
+
+        # Shared sample preview & status bar
+        prev_card, pcl = _make_card()
+        prow = QHBoxLayout()
+        prow.setSpacing(8)
+        self.sample_edit = QLineEdit(
+            str(self.voice.get("sample") or f"Hello {self._user_name}, this is my custom voice model.")
+        )
+        self.sample_edit.setPlaceholderText("Sample text to preview this custom voice...")
+        prow.addWidget(self.sample_edit, 1)
+        self.prev_btn = QPushButton("▸ Preview Voice")
+        self.prev_btn.setObjectName("PrimaryBtn")
+        self.prev_btn.clicked.connect(self._preview_draft)
+        prow.addWidget(self.prev_btn)
+        stop_btn = QPushButton("■ Stop")
+        stop_btn.clicked.connect(lambda: (self.tts and self.tts.stop(), self.status_lbl.setText("Stopped.")))
+        prow.addWidget(stop_btn)
+        pcl.addLayout(prow)
+
+        self.status_lbl = QLabel("Test your voice right here before saving — zero silent fallback.")
+        self.status_lbl.setWordWrap(True)
+        self.status_lbl.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']};")
+        pcl.addWidget(self.status_lbl)
+        lay.addWidget(prev_card)
+
+        # Bottom controls
+        btns = QHBoxLayout()
+        btns.setSpacing(10)
+        self.enabled_sw = ToggleSwitch(bool(self.voice.get("enabled", True)))
+        en_lbl = QLabel("Enabled")
+        en_lbl.setStyleSheet(f"font-size: 12.5px; color: {PALETTE['secondary']};")
+        btns.addWidget(self.enabled_sw)
+        btns.addWidget(en_lbl)
+        btns.addStretch(1)
+        cancel_btn = QPushButton("Cancel")
+        cancel_btn.clicked.connect(self.reject)
+        btns.addWidget(cancel_btn)
+        save_btn = QPushButton("Save Voice Model")
+        save_btn.setObjectName("PrimaryBtn")
+        save_btn.clicked.connect(self._accept_save)
+        btns.addWidget(save_btn)
+        lay.addLayout(btns)
+
+        self._select_method(self._method)
+
+    def _make_key_row(self, initial: str, placeholder: str) -> tuple[QWidget, QLineEdit]:
+        wrap = QWidget()
+        wl = QHBoxLayout(wrap)
+        wl.setContentsMargins(0, 0, 0, 0)
+        wl.setSpacing(6)
+        edit = QLineEdit(initial)
+        edit.setEchoMode(QLineEdit.EchoMode.Password)
+        edit.setPlaceholderText(placeholder)
+        btn = QPushButton("Show")
+        btn.setFixedWidth(60)
+        def _toggle():
+            if edit.echoMode() == QLineEdit.EchoMode.Password:
+                edit.setEchoMode(QLineEdit.EchoMode.Normal)
+                btn.setText("Hide")
+            else:
+                edit.setEchoMode(QLineEdit.EchoMode.Password)
+                btn.setText("Show")
+        btn.clicked.connect(_toggle)
+        wl.addWidget(edit, 1)
+        wl.addWidget(btn)
+        return wrap, edit
+
+    # ── Method 1: Edge Neural Voice ID ────────────────────────────────────
+    def _build_edge_form(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        vrow = QHBoxLayout()
+        self.edge_vid_edit = QLineEdit(
+            str(self.voice.get("voice_id") or "") if self._method == "edge_neural" else ""
+        )
+        self.edge_vid_edit.setPlaceholderText("e.g. ur-PK-AsadNeural, en-GB-MaisieNeural, hi-IN-MadhurNeural")
+        vrow.addWidget(self.edge_vid_edit, 1)
+        self.edge_fetch_btn = QPushButton("List All Edge Voices")
+        self.edge_fetch_btn.setObjectName("PrimaryBtn")
+        self.edge_fetch_btn.clicked.connect(self._fetch_edge_catalog)
+        vrow.addWidget(self.edge_fetch_btn)
+        form.addRow("Edge Voice ID:", vrow)
+
+        rp = QHBoxLayout()
+        self.edge_rate_edit = QLineEdit(str(self.voice.get("rate") or "+0%"))
+        self.edge_rate_edit.setFixedWidth(90)
+        self.edge_pitch_edit = QLineEdit(str(self.voice.get("pitch") or "+0Hz"))
+        self.edge_pitch_edit.setFixedWidth(90)
+        rp.addWidget(QLabel("Rate:"))
+        rp.addWidget(self.edge_rate_edit)
+        rp.addSpacing(16)
+        rp.addWidget(QLabel("Pitch:"))
+        rp.addWidget(self.edge_pitch_edit)
+        rp.addStretch(1)
+        form.addRow("Tuning:", rp)
+        lay.addLayout(form)
+
+        self.edge_filter = QLineEdit()
+        self.edge_filter.setPlaceholderText("Filter 300+ voices (e.g. ur-, hi-, en-GB, Female, Male, Asad)...")
+        self.edge_filter.textChanged.connect(self._filter_edge_list)
+        lay.addWidget(self.edge_filter)
+
+        self.edge_list = QListWidget()
+        self.edge_list.setMinimumHeight(175)
+        self.edge_list.itemClicked.connect(self._on_edge_item_clicked)
+        lay.addWidget(self.edge_list, 1)
+        return w
+
+    # ── Method 2: OpenAI-Compatible TTS API ───────────────────────────────
+    def _build_openai_form(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+
+        presets = QHBoxLayout()
+        presets.setSpacing(6)
+        plbl = QLabel("Quick Presets:")
+        plbl.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']};")
+        presets.addWidget(plbl)
+        for label, burl, mdl, vid in [
+            ("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini-tts", "nova"),
+            ("Kokoro Local", "http://localhost:8880/v1", "kokoro", "af_sky"),
+            ("Groq PlayAI", "https://api.groq.com/openai/v1", "playai-tts", "Celeste-PlayAI"),
+        ]:
+            pb = QPushButton(label)
+            pb.clicked.connect(
+                lambda _c, u=burl, m=mdl, v=vid: (
+                    self.oa_base_edit.setText(u),
+                    self.oa_model_edit.setText(m),
+                    self.oa_voice_edit.setText(v),
+                )
+            )
+            presets.addWidget(pb)
+        presets.addStretch(1)
+        lay.addLayout(presets)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.oa_base_edit = QLineEdit(
+            str(self.voice.get("base_url") or "https://api.openai.com/v1") if self._method == "openai_tts" else "https://api.openai.com/v1"
+        )
+        form.addRow("API Base URL:", self.oa_base_edit)
+        kw, self.oa_key_edit = self._make_key_row(
+            str(self.voice.get("api_key") or "") if self._method == "openai_tts" else "",
+            "Optional for local servers like Kokoro / AllTalk",
+        )
+        form.addRow("API Key:", kw)
+        self.oa_model_edit = QLineEdit(
+            str(self.voice.get("model") or "tts-1") if self._method == "openai_tts" else "tts-1"
+        )
+        form.addRow("Model ID:", self.oa_model_edit)
+        self.oa_voice_edit = QLineEdit(
+            str(self.voice.get("voice_id") or "nova") if self._method == "openai_tts" else "nova"
+        )
+        form.addRow("Voice Name:", self.oa_voice_edit)
+        self.oa_speed_spin = QDoubleSpinBox()
+        self.oa_speed_spin.setRange(0.5, 2.0)
+        self.oa_speed_spin.setSingleStep(0.05)
+        self.oa_speed_spin.setValue(float(self.voice.get("speed") or 1.0))
+        self.oa_speed_spin.setFixedWidth(110)
+        form.addRow("Speed:", self.oa_speed_spin)
+        self.oa_inst_edit = QLineEdit(
+            str(self.voice.get("instructions") or "") if self._method == "openai_tts" else ""
+        )
+        self.oa_inst_edit.setPlaceholderText("Optional tone prompt (e.g. Speak warmly and softly)")
+        form.addRow("Instructions:", self.oa_inst_edit)
+        self.oa_hdrs_edit = QLineEdit(
+            json.dumps(self.voice.get("custom_headers") or {}) if (self._method == "openai_tts" and self.voice.get("custom_headers")) else ""
+        )
+        self.oa_hdrs_edit.setPlaceholderText('Optional JSON headers, e.g. {"X-Title": "Lumas"}')
+        form.addRow("Custom Headers:", self.oa_hdrs_edit)
+        lay.addLayout(form)
+        lay.addStretch(1)
+        return w
+
+    # ── Method 3: ElevenLabs Voice / Clone ────────────────────────────────
+    def _build_elevenlabs_form(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        kw, self.el_key_edit = self._make_key_row(
+            str(self.voice.get("api_key") or "") if self._method == "elevenlabs" else "",
+            "xi-api-key from ElevenLabs dashboard",
+        )
+        form.addRow("API Key:", kw)
+
+        vrow = QHBoxLayout()
+        self.el_vid_edit = QLineEdit(
+            str(self.voice.get("voice_id") or "") if self._method == "elevenlabs" else ""
+        )
+        self.el_vid_edit.setPlaceholderText("Paste Voice ID or click 'Fetch My Voices'")
+        vrow.addWidget(self.el_vid_edit, 1)
+        self.el_fetch_btn = QPushButton("Fetch My Voices")
+        self.el_fetch_btn.setObjectName("PrimaryBtn")
+        self.el_fetch_btn.clicked.connect(self._fetch_el_catalog)
+        vrow.addWidget(self.el_fetch_btn)
+        form.addRow("Voice ID:", vrow)
+
+        self.el_model_combo = QComboBox()
+        self.el_model_combo.setEditable(True)
+        self.el_model_combo.addItems([
+            "eleven_multilingual_v2",
+            "eleven_flash_v2_5",
+            "eleven_turbo_v2_5",
+            "eleven_monolingual_v1",
+        ])
+        self.el_model_combo.setCurrentText(
+            str(self.voice.get("model") or "eleven_multilingual_v2") if self._method == "elevenlabs" else "eleven_multilingual_v2"
+        )
+        form.addRow("Model ID:", self.el_model_combo)
+
+        st_row = QHBoxLayout()
+        self.el_stab_spin = QDoubleSpinBox()
+        self.el_stab_spin.setRange(0.0, 1.0)
+        self.el_stab_spin.setSingleStep(0.05)
+        self.el_stab_spin.setValue(float(self.voice.get("stability", 0.5)))
+        self.el_stab_spin.setFixedWidth(90)
+        self.el_sim_spin = QDoubleSpinBox()
+        self.el_sim_spin.setRange(0.0, 1.0)
+        self.el_sim_spin.setSingleStep(0.05)
+        self.el_sim_spin.setValue(float(self.voice.get("similarity", 0.75)))
+        self.el_sim_spin.setFixedWidth(90)
+        st_row.addWidget(QLabel("Stability:"))
+        st_row.addWidget(self.el_stab_spin)
+        st_row.addSpacing(14)
+        st_row.addWidget(QLabel("Similarity:"))
+        st_row.addWidget(self.el_sim_spin)
+        st_row.addStretch(1)
+        form.addRow("Voice Settings:", st_row)
+
+        self.el_base_edit = QLineEdit(
+            str(self.voice.get("base_url") or "https://api.elevenlabs.io/v1") if self._method == "elevenlabs" else "https://api.elevenlabs.io/v1"
+        )
+        form.addRow("Base URL:", self.el_base_edit)
+        lay.addLayout(form)
+
+        self.el_list = QListWidget()
+        self.el_list.setMinimumHeight(105)
+        self.el_list.itemClicked.connect(self._on_el_item_clicked)
+        lay.addWidget(self.el_list, 1)
+        return w
+
+    # ── Method 4: Google Gemini TTS ───────────────────────────────────────
+    def _build_gemini_form(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+
+        form = QFormLayout()
+        form.setSpacing(9)
+        kw, self.gm_key_edit = self._make_key_row(
+            str(self.voice.get("api_key") or "") if self._method == "gemini_tts" else "",
+            "AIza... key from Google AI Studio",
+        )
+        form.addRow("Gemini API Key:", kw)
+
+        self.gm_model_combo = QComboBox()
+        self.gm_model_combo.setEditable(True)
+        self.gm_model_combo.addItems([
+            "gemini-2.5-flash-preview-tts",
+            "gemini-2.5-pro-preview-tts",
+        ])
+        self.gm_model_combo.setCurrentText(
+            str(self.voice.get("model") or "gemini-2.5-flash-preview-tts") if self._method == "gemini_tts" else "gemini-2.5-flash-preview-tts"
+        )
+        form.addRow("Model ID:", self.gm_model_combo)
+
+        self.gm_voice_combo = QComboBox()
+        self.gm_voice_combo.setEditable(True)
+        self.gm_voice_combo.addItems(GEMINI_TTS_VOICES)
+        self.gm_voice_combo.setCurrentText(
+            str(self.voice.get("voice_id") or "Kore") if self._method == "gemini_tts" else "Kore"
+        )
+        form.addRow("Voice Name:", self.gm_voice_combo)
+
+        self.gm_inst_edit = QLineEdit(
+            str(self.voice.get("instructions") or "") if self._method == "gemini_tts" else ""
+        )
+        self.gm_inst_edit.setPlaceholderText("e.g. Say warmly and gently in natural conversational Urdu")
+        form.addRow("Style Prompt:", self.gm_inst_edit)
+
+        self.gm_base_edit = QLineEdit(
+            str(self.voice.get("base_url") or "https://generativelanguage.googleapis.com/v1beta")
+            if self._method == "gemini_tts"
+            else "https://generativelanguage.googleapis.com/v1beta"
+        )
+        form.addRow("Base URL:", self.gm_base_edit)
+        lay.addLayout(form)
+
+        note = QLabel(
+            "Uses Google Gemini generateContent with responseModalities=['AUDIO'] and decodes 24kHz PCM natively."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']};")
+        lay.addWidget(note)
+        lay.addStretch(1)
+        return w
+
+    # ── Method 5: Custom HTTP / REST Webhook ──────────────────────────────
+    def _build_http_form(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.ht_verb_combo = QComboBox()
+        self.ht_verb_combo.addItems(["POST", "GET", "PUT"])
+        self.ht_verb_combo.setCurrentText(str(self.voice.get("http_method") or "POST"))
+        self.ht_verb_combo.setFixedWidth(110)
+        form.addRow("HTTP Method:", self.ht_verb_combo)
+
+        self.ht_url_edit = QLineEdit(
+            str(self.voice.get("base_url") or "") if self._method == "custom_http" else ""
+        )
+        self.ht_url_edit.setPlaceholderText("https://my-tts.example.com/speak  (supports {text}, {voice}, {model})")
+        form.addRow("Endpoint URL:", self.ht_url_edit)
+
+        kw, self.ht_key_edit = self._make_key_row(
+            str(self.voice.get("api_key") or "") if self._method == "custom_http" else "",
+            "Optional Bearer token",
+        )
+        form.addRow("API Key:", kw)
+
+        self.ht_voice_edit = QLineEdit(
+            str(self.voice.get("voice_id") or "") if self._method == "custom_http" else ""
+        )
+        self.ht_voice_edit.setPlaceholderText("Optional voice parameter substituted into {{voice}}")
+        form.addRow("Voice Param:", self.ht_voice_edit)
+
+        self.ht_hdrs_edit = QLineEdit(
+            json.dumps(self.voice.get("custom_headers") or {}) if (self._method == "custom_http" and self.voice.get("custom_headers")) else ""
+        )
+        self.ht_hdrs_edit.setPlaceholderText('Optional JSON headers, e.g. {"x-api-key": "abc"}')
+        form.addRow("Headers JSON:", self.ht_hdrs_edit)
+        lay.addLayout(form)
+
+        bl = QLabel("JSON Body Template (for POST/PUT — use {{text}}, {{voice}}, {{model}}):")
+        bl.setStyleSheet(f"font-size: 12px; color: {PALETTE['secondary']};")
+        lay.addWidget(bl)
+        self.ht_body_edit = QPlainTextEdit(
+            str(self.voice.get("body_template") or '{\n  "text": "{{text}}",\n  "voice": "{{voice}}"\n}')
+            if self._method == "custom_http"
+            else '{\n  "text": "{{text}}",\n  "voice": "{{voice}}"\n}'
+        )
+        self.ht_body_edit.setMinimumHeight(88)
+        lay.addWidget(self.ht_body_edit, 1)
+        return w
+
+    # ── Method 6: Local CLI / ONNX Model File ─────────────────────────────
+    def _build_local_cmd_form(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+
+        presets = QHBoxLayout()
+        presets.setSpacing(6)
+        plbl = QLabel("Quick Presets:")
+        plbl.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']};")
+        presets.addWidget(plbl)
+        p_piper = QPushButton("Piper ONNX")
+        p_piper.clicked.connect(
+            lambda: self.lc_cmd_edit.setText('piper.exe --model "{model}" --output_file "{output}"')
+        )
+        presets.addWidget(p_piper)
+        p_sapi = QPushButton("PowerShell SAPI")
+        p_sapi.clicked.connect(
+            lambda: self.lc_cmd_edit.setText(
+                'powershell -NoProfile -Command "Add-Type -AssemblyName System.Speech; '
+                '$s=New-Object System.Speech.Synthesis.SpeechSynthesizer; '
+                '$s.SetOutputToWaveFile(\'{output}\'); $s.Speak(\'{text}\'); $s.Dispose()"'
+            )
+        )
+        presets.addWidget(p_sapi)
+        presets.addStretch(1)
+        lay.addLayout(presets)
+
+        form = QFormLayout()
+        form.setSpacing(9)
+        mrow = QHBoxLayout()
+        self.lc_model_edit = QLineEdit(
+            str(self.voice.get("model_path") or "") if self._method == "local_cmd" else ""
+        )
+        self.lc_model_edit.setPlaceholderText("Optional path to .onnx / .pth / .pt / .bin voice model")
+        mrow.addWidget(self.lc_model_edit, 1)
+        browse_btn = QPushButton("Browse...")
+        browse_btn.clicked.connect(self._browse_local_model)
+        mrow.addWidget(browse_btn)
+        form.addRow("Model File:", mrow)
+
+        self.lc_voice_edit = QLineEdit(
+            str(self.voice.get("voice_id") or "") if self._method == "local_cmd" else ""
+        )
+        self.lc_voice_edit.setPlaceholderText("Optional {voice} flag/speaker name")
+        form.addRow("Voice Arg:", self.lc_voice_edit)
+        lay.addLayout(form)
+
+        cl = QLabel("Command Template (tokens: {text}, {output}, {model}, {voice}):")
+        cl.setStyleSheet(f"font-size: 12px; color: {PALETTE['secondary']};")
+        lay.addWidget(cl)
+        self.lc_cmd_edit = QLineEdit(
+            str(self.voice.get("command_template") or 'piper.exe --model "{model}" --output_file "{output}"')
+            if self._method == "local_cmd"
+            else 'piper.exe --model "{model}" --output_file "{output}"'
+        )
+        lay.addWidget(self.lc_cmd_edit)
+
+        note = QLabel(
+            "Runs safely with shell=False. If {text} is omitted (like Piper), spoken text is piped via stdin and WAV/MP3 is read from {output}."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']};")
+        lay.addWidget(note)
+        lay.addStretch(1)
+        return w
+
+    def _select_method(self, mid: str) -> None:
+        self._method = mid
+        for k, b in self._method_btns.items():
+            b.setProperty("active", "true" if k == mid else "false")
+            b.style().unpolish(b)
+            b.style().polish(b)
+        self.method_stack.setCurrentIndex(self._method_indices[mid])
+        meta = next((m for m in CUSTOM_VOICE_METHODS if m["id"] == mid), None)
+        self.method_desc_lbl.setText(meta["summary"] if meta else "")
+
+    def _browse_local_model(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Local Voice Model File",
+            "",
+            "Voice Models (*.onnx *.pth *.pt *.bin *.safetensors);;All Files (*.*)",
+        )
+        if path:
+            self.lc_model_edit.setText(path)
+            if not self.name_edit.text().strip():
+                self.name_edit.setText(os.path.splitext(os.path.basename(path))[0])
+
+    def _fetch_edge_catalog(self) -> None:
+        self.edge_fetch_btn.setEnabled(False)
+        self.status_lbl.setText("Loading all Microsoft Edge neural voices...")
+        def _w():
+            try:
+                vs = list_all_edge_voices()
+                self._sigs.voices_loaded.emit("edge", vs, "")
+            except Exception as exc:
+                self._sigs.voices_loaded.emit("edge", [], str(exc))
+        threading.Thread(target=_w, daemon=True).start()
+
+    def _fetch_el_catalog(self) -> None:
+        key = self.el_key_edit.text().strip()
+        base = self.el_base_edit.text().strip()
+        self.el_fetch_btn.setEnabled(False)
+        self.status_lbl.setText("Fetching voices from ElevenLabs...")
+        def _w():
+            try:
+                vs = list_elevenlabs_voices(key, base)
+                self._sigs.voices_loaded.emit("elevenlabs", vs, "")
+            except Exception as exc:
+                self._sigs.voices_loaded.emit("elevenlabs", [], str(exc))
+        threading.Thread(target=_w, daemon=True).start()
+
+    def _on_voices_loaded(self, kind: str, items: list, err: str) -> None:
+        if kind == "edge":
+            self.edge_fetch_btn.setEnabled(True)
+            if err:
+                self.status_lbl.setText(f"Could not list Edge voices: {err}")
+                return
+            self._edge_catalog = list(items)
+            self._filter_edge_list(self.edge_filter.text())
+            self.status_lbl.setText(f"Loaded {len(items)} Edge neural voices — click any row to select.")
+        elif kind == "elevenlabs":
+            self.el_fetch_btn.setEnabled(True)
+            if err:
+                self.status_lbl.setText(f"Could not fetch ElevenLabs voices: {err}")
+                return
+            self._el_catalog = list(items)
+            self.el_list.clear()
+            for v in items:
+                it = QListWidgetItem(v["label"])
+                it.setData(Qt.ItemDataRole.UserRole, v)
+                self.el_list.addItem(it)
+            self.status_lbl.setText(f"Loaded {len(items)} ElevenLabs voices — click any row to select.")
+
+    def _filter_edge_list(self, q: str) -> None:
+        ql = q.strip().lower()
+        self.edge_list.clear()
+        for v in self._edge_catalog:
+            if not ql or ql in v["label"].lower():
+                it = QListWidgetItem(v["label"])
+                it.setData(Qt.ItemDataRole.UserRole, v)
+                self.edge_list.addItem(it)
+
+    def _on_edge_item_clicked(self, item: QListWidgetItem) -> None:
+        v = item.data(Qt.ItemDataRole.UserRole) or {}
+        vid = str(v.get("id") or "")
+        self.edge_vid_edit.setText(vid)
+        if not self.name_edit.text().strip() and vid:
+            short = vid.split("-")[-1].replace("Neural", "")
+            self.name_edit.setText(f"{short} ({v.get('locale', '')})")
+
+    def _on_el_item_clicked(self, item: QListWidgetItem) -> None:
+        v = item.data(Qt.ItemDataRole.UserRole) or {}
+        self.el_vid_edit.setText(str(v.get("id") or ""))
+        if not self.name_edit.text().strip() and v.get("name"):
+            self.name_edit.setText(str(v["name"]))
+
+    def _build_draft(self, validate: bool = True) -> Optional[Dict[str, Any]]:
+        m = self._method
+        existing_id = str(self.voice.get("id") or "")
+        name = self.name_edit.text().strip()
+        sample = self.sample_edit.text().strip()
+        enabled = self.enabled_sw.isChecked()
+
+        def _parse_hdrs(raw: str) -> Dict[str, str]:
+            s = raw.strip()
+            if not s:
+                return {}
+            data = json.loads(s)
+            if not isinstance(data, dict):
+                raise ValueError("Headers must be a JSON object.")
+            return {str(k): str(v) for k, v in data.items()}
+
+        try:
+            if m == "edge_neural":
+                vid = self.edge_vid_edit.text().strip()
+                if validate and not vid:
+                    raise ValueError("Please enter or select an Edge Neural Voice ID.")
+                return make_custom_voice(
+                    m, name or vid or "Edge Voice",
+                    voice_id=vid,
+                    rate=self.edge_rate_edit.text().strip() or "+0%",
+                    pitch=self.edge_pitch_edit.text().strip() or "+0Hz",
+                    sample=sample, enabled=enabled, existing_id=existing_id,
+                )
+            if m == "openai_tts":
+                base = self.oa_base_edit.text().strip()
+                if validate and not base:
+                    raise ValueError("Please enter an API Base URL.")
+                return make_custom_voice(
+                    m, name or self.oa_voice_edit.text().strip() or "OpenAI Voice",
+                    base_url=base,
+                    api_key=self.oa_key_edit.text().strip(),
+                    model=self.oa_model_edit.text().strip() or "tts-1",
+                    voice_id=self.oa_voice_edit.text().strip() or "nova",
+                    speed=self.oa_speed_spin.value(),
+                    instructions=self.oa_inst_edit.text().strip(),
+                    custom_headers=_parse_hdrs(self.oa_hdrs_edit.text()),
+                    sample=sample, enabled=enabled, existing_id=existing_id,
+                )
+            if m == "elevenlabs":
+                key = self.el_key_edit.text().strip()
+                vid = self.el_vid_edit.text().strip()
+                if validate and (not key or not vid):
+                    raise ValueError("Please enter both your ElevenLabs API Key and Voice ID.")
+                return make_custom_voice(
+                    m, name or "ElevenLabs Voice",
+                    base_url=self.el_base_edit.text().strip() or "https://api.elevenlabs.io/v1",
+                    api_key=key,
+                    voice_id=vid,
+                    model=self.el_model_combo.currentText().strip() or "eleven_multilingual_v2",
+                    stability=self.el_stab_spin.value(),
+                    similarity=self.el_sim_spin.value(),
+                    sample=sample, enabled=enabled, existing_id=existing_id,
+                )
+            if m == "gemini_tts":
+                key = self.gm_key_edit.text().strip()
+                vid = self.gm_voice_combo.currentText().strip() or "Kore"
+                if validate and not key:
+                    raise ValueError("Please enter your Google Gemini API Key.")
+                return make_custom_voice(
+                    m, name or f"Gemini {vid}",
+                    base_url=self.gm_base_edit.text().strip() or "https://generativelanguage.googleapis.com/v1beta",
+                    api_key=key,
+                    model=self.gm_model_combo.currentText().strip() or "gemini-2.5-flash-preview-tts",
+                    voice_id=vid,
+                    instructions=self.gm_inst_edit.text().strip(),
+                    sample=sample, enabled=enabled, existing_id=existing_id,
+                )
+            if m == "custom_http":
+                url = self.ht_url_edit.text().strip()
+                body_tpl = self.ht_body_edit.toPlainText().strip()
+                if validate and not url:
+                    raise ValueError("Please enter an Endpoint URL.")
+                if body_tpl and self.ht_verb_combo.currentText() != "GET":
+                    json.loads(body_tpl)
+                return make_custom_voice(
+                    m, name or "Custom HTTP Voice",
+                    base_url=url,
+                    api_key=self.ht_key_edit.text().strip(),
+                    voice_id=self.ht_voice_edit.text().strip(),
+                    http_method=self.ht_verb_combo.currentText(),
+                    body_template=body_tpl,
+                    custom_headers=_parse_hdrs(self.ht_hdrs_edit.text()),
+                    sample=sample, enabled=enabled, existing_id=existing_id,
+                )
+            if m == "local_cmd":
+                cmd = self.lc_cmd_edit.text().strip()
+                if validate and not cmd:
+                    raise ValueError("Please enter a CLI command template.")
+                return make_custom_voice(
+                    m, name or "Local CLI Voice",
+                    command_template=cmd,
+                    model_path=self.lc_model_edit.text().strip(),
+                    voice_id=self.lc_voice_edit.text().strip(),
+                    sample=sample, enabled=enabled, existing_id=existing_id,
+                )
+        except Exception as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+            return None
+        return None
+
+    def _preview_draft(self) -> None:
+        if not self.tts:
+            self.status_lbl.setText("Audio engine is unavailable in this preview context.")
+            return
+        draft = self._build_draft(validate=True)
+        if not draft:
+            return
+        sample = self.sample_edit.text().strip() or f"Hello {self._user_name}, testing my custom voice."
+        self.status_lbl.setText(f"Synthesizing {draft['name']} ({custom_voice_method_badge(draft['method'])})...")
+        def _run():
+            err_box: List[str] = []
+            self.tts.speak(
+                sample,
+                rate_override=draft.get("rate", "+0%"),
+                pitch_override=draft.get("pitch", "+0Hz"),
+                allow_fallback=False,
+                on_error=lambda e: err_box.append(e),
+                custom_voice_override=draft,
+            )
+            if err_box:
+                self._sigs.preview_done.emit(False, err_box[0])
+            else:
+                self._sigs.preview_done.emit(True, f"Played {draft['name']} cleanly!")
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _on_preview_done(self, ok: bool, msg: str) -> None:
+        self.status_lbl.setText(msg)
+        self.status_lbl.setStyleSheet(
+            f"font-size: 12px; color: {PALETTE['white'] if ok else PALETTE['secondary']};"
+        )
+
+    def _accept_save(self) -> None:
+        draft = self._build_draft(validate=True)
+        if not draft:
+            return
+        self.voice = draft
+        self.accept()
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if self.tts:
+            self.tts.stop()
+        super().closeEvent(event)
+
+
 class CustomSourceDialog(QDialog):
     """Modal to add/edit a custom HTTP data-source API endpoint."""
 
@@ -1381,6 +2147,7 @@ class LumasMarkSetupWindow(QWidget):
         self._draft_providers: List[Dict[str, Any]] = copy.deepcopy(config.providers)
         self._draft_active_pid: str = config.active_provider_id
         self._draft_custom_sources: List[Dict[str, Any]] = copy.deepcopy(config.custom_data_sources)
+        self._draft_custom_voices: List[Dict[str, Any]] = copy.deepcopy(config.custom_voices)
         self._ds_toggles: Dict[str, ToggleSwitch] = {}
         self._ds_status_lbls: Dict[str, QLabel] = {}
         self._pages: Dict[str, QWidget] = {}
@@ -1421,14 +2188,10 @@ class LumasMarkSetupWindow(QWidget):
 
     def sync_from_config(self) -> None:
         """Keep open Settings window controls synced whenever voice/settings change by voice command."""
-        if hasattr(self, "voice_combo"):
-            self.voice_combo.blockSignals(True)
-            for i in range(self.voice_combo.count()):
-                k = self.voice_combo.itemData(i)
-                if k in VOICE_PACKS and VOICE_PACKS[k]["id"] == self.config.voice:
-                    self.voice_combo.setCurrentIndex(i)
-                    break
-            self.voice_combo.blockSignals(False)
+        self._draft_custom_voices = copy.deepcopy(self.config.custom_voices)
+        self._rebuild_voice_combo()
+        if hasattr(self, "custom_voices_container"):
+            self._render_custom_voices()
         if hasattr(self, "v_rate_slider"):
             rv = self._parse_signed_int(self.config.voice_rate, -5)
             self.v_rate_slider.setValue(rv)
@@ -1704,10 +2467,7 @@ class LumasMarkSetupWindow(QWidget):
 
     def _refresh_overview_cards(self) -> None:
         p = next((x for x in self._draft_providers if x.get("id") == self._draft_active_pid), self.config.get_active_provider())
-        v_short = next(
-            (info["label"].split("—")[0].strip() for info in VOICE_PACKS.values() if info["id"] == self.config.voice),
-            self.config.voice,
-        )
+        v_short, _v_full, _is_c = get_voice_display(self.config, self.config.voice)
         mdl = str(p.get("primary_model") or "No model")
         self.ov_cards["user"].setText(self.config.user_name)
         self.ov_cards["provider"].setText(f"{p.get('name', '—')}\n{mdl}")
@@ -2140,15 +2900,12 @@ class LumasMarkSetupWindow(QWidget):
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(36, 28, 36, 32)
         lay.setSpacing(16)
-        lay.addWidget(_section_heading("Voice & Live Preview", f"All {len(VOICE_PACKS)} neural female voices across accents — includes native Pakistani Urdu (Uzma) with exact preview."))
+        lay.addWidget(_section_heading("Voice & Live Preview", f"{len(VOICE_PACKS)} built-in neural voices + add custom voice models via 6 methods (Edge ID, OpenAI API, ElevenLabs, Gemini TTS, HTTP, Local CLI)."))
 
         card, cl = _make_card()
         vrow = QHBoxLayout()
         self.voice_combo = QComboBox()
-        for k, info in VOICE_PACKS.items():
-            self.voice_combo.addItem(info["label"], k)
-            if info["id"] == self.config.voice:
-                self.voice_combo.setCurrentIndex(self.voice_combo.count() - 1)
+        self._rebuild_voice_combo()
         self.voice_combo.currentIndexChanged.connect(self._on_voice_combo_changed)
         vrow.addWidget(self.voice_combo, 1)
 
@@ -2225,11 +2982,190 @@ class LumasMarkSetupWindow(QWidget):
         self.v_autoroute_sw = ToggleSwitch(self.config.auto_route_indic_voice)
         cl.addWidget(_make_setting_row("Auto-Route Hindi / Urdu Script", "Automatically pick Swara / Uzma for Devanagari or Urdu text during live replies.", self.v_autoroute_sw))
         lay.addWidget(card)
+
+        cv_hdr = QHBoxLayout()
+        cvh_box = QVBoxLayout()
+        cvh_box.setSpacing(2)
+        cvh = QLabel("Custom Voice Models")
+        cvh.setStyleSheet(f"font-size: 16px; font-weight: 600; color: {PALETTE['white']};")
+        cvs = QLabel("Add any voice via Edge Neural ID, OpenAI-compatible API, ElevenLabs, Google Gemini TTS, HTTP Webhook, or Local CLI / ONNX.")
+        cvs.setWordWrap(True)
+        cvs.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']};")
+        cvh_box.addWidget(cvh)
+        cvh_box.addWidget(cvs)
+        cv_hdr.addLayout(cvh_box, 1)
+        add_cv_btn = QPushButton("+ Add Custom Voice")
+        add_cv_btn.setObjectName("PrimaryBtn")
+        add_cv_btn.clicked.connect(self._add_custom_voice)
+        cv_hdr.addWidget(add_cv_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        lay.addLayout(cv_hdr)
+
+        self.custom_voices_container = QVBoxLayout()
+        self.custom_voices_container.setSpacing(10)
+        lay.addLayout(self.custom_voices_container)
+        self._render_custom_voices()
+
         lay.addStretch(1)
         return _wrap_scroll(inner)
 
+    def _rebuild_voice_combo(self) -> None:
+        if not hasattr(self, "voice_combo"):
+            return
+        self.voice_combo.blockSignals(True)
+        self.voice_combo.clear()
+        sel_idx = 0
+        for k, info in VOICE_PACKS.items():
+            self.voice_combo.addItem(info["label"], k)
+            if info["id"] == self.config.voice:
+                sel_idx = self.voice_combo.count() - 1
+        for cv in self._draft_custom_voices:
+            if not isinstance(cv, dict) or not cv.get("id"):
+                continue
+            vid = f"{CUSTOM_VOICE_PREFIX}{cv['id']}"
+            badge = custom_voice_method_badge(str(cv.get("method") or ""))
+            tag = "" if cv.get("enabled", True) else " (Disabled)"
+            self.voice_combo.addItem(f"[Custom] {cv.get('name', 'Custom')} — {badge}{tag}", vid)
+            if vid == self.config.voice:
+                sel_idx = self.voice_combo.count() - 1
+        self.voice_combo.setCurrentIndex(sel_idx)
+        self.voice_combo.blockSignals(False)
+
+    def _render_custom_voices(self) -> None:
+        while self.custom_voices_container.count():
+            item = self.custom_voices_container.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        if not self._draft_custom_voices:
+            empty_card, ecl = _make_card()
+            el = QLabel(
+                "No custom voice models yet. Click '+ Add Custom Voice' to add any Edge Neural ID (300+ live catalog), "
+                "OpenAI / Kokoro TTS server, ElevenLabs clone, Google Gemini TTS, custom HTTP webhook, or local Piper ONNX model."
+            )
+            el.setWordWrap(True)
+            el.setStyleSheet(f"font-size: 12.5px; color: {PALETTE['muted']};")
+            ecl.addWidget(el)
+            self.custom_voices_container.addWidget(empty_card)
+            return
+
+        for cv in self._draft_custom_voices:
+            cid = str(cv.get("id") or "")
+            full_id = f"{CUSTOM_VOICE_PREFIX}{cid}"
+            is_active = self.config.voice == full_id
+            badge = custom_voice_method_badge(str(cv.get("method") or ""))
+            card, cl = _make_card()
+            row = QHBoxLayout()
+            row.setSpacing(12)
+            info_box = QVBoxLayout()
+            info_box.setSpacing(3)
+            trow = QHBoxLayout()
+            trow.setSpacing(8)
+            nm = QLabel(str(cv.get("name") or "Custom Voice"))
+            nm.setStyleSheet(f"font-size: 14.5px; font-weight: 600; color: {PALETTE['white']};")
+            trow.addWidget(nm)
+            trow.addWidget(_badge_label(badge))
+            if is_active:
+                trow.addWidget(_badge_label("ACTIVE", inverted=True))
+            elif not cv.get("enabled", True):
+                trow.addWidget(_badge_label("Disabled"))
+            trow.addStretch(1)
+            info_box.addLayout(trow)
+
+            detail_parts = [p for p in (cv.get("voice_id"), cv.get("model"), cv.get("base_url") or cv.get("model_path")) if p]
+            sub = QLabel("  ·  ".join(str(p) for p in detail_parts[:3]) or str(cv.get("method") or ""))
+            sub.setWordWrap(True)
+            sub.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']};")
+            info_box.addWidget(sub)
+            row.addLayout(info_box, 1)
+
+            test_btn = QPushButton("▸ Test")
+            test_btn.clicked.connect(lambda _c, c=cv: self._preview_custom_voice_item(c))
+            row.addWidget(test_btn)
+            if not is_active:
+                use_btn = QPushButton("Use Active")
+                use_btn.clicked.connect(lambda _c, fid=full_id: self._activate_custom_voice(fid))
+                row.addWidget(use_btn)
+            cfg_btn = QPushButton("Configure")
+            cfg_btn.clicked.connect(lambda _c, c=cv: self._edit_custom_voice(c))
+            row.addWidget(cfg_btn)
+            rm_btn = QPushButton("Remove")
+            rm_btn.setObjectName("GhostDangerBtn")
+            rm_btn.clicked.connect(lambda _c, target_id=cid: self._remove_custom_voice(target_id))
+            row.addWidget(rm_btn)
+            cl.addLayout(row)
+            self.custom_voices_container.addWidget(card)
+
+    def _persist_custom_voices_now(self) -> None:
+        self.config.custom_voices = copy.deepcopy(self._draft_custom_voices)
+        self.config.save_settings()
+        self._rebuild_voice_combo()
+        self._render_custom_voices()
+        if hasattr(self, "ov_cards"):
+            self._refresh_overview_cards()
+        self.settings_saved.emit()
+
+    def _add_custom_voice(self) -> None:
+        dlg = CustomVoiceEditorDialog(tts=self.tts, user_name=self.config.user_name, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._draft_custom_voices.append(dlg.voice)
+            self._persist_custom_voices_now()
+            self.footer_status.setText(f"Added custom voice '{dlg.voice.get('name')}' — click Use Active or Save & Apply.")
+
+    def _edit_custom_voice(self, cv: Dict[str, Any]) -> None:
+        dlg = CustomVoiceEditorDialog(voice=cv, tts=self.tts, user_name=self.config.user_name, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            for i, item in enumerate(self._draft_custom_voices):
+                if item.get("id") == cv.get("id"):
+                    self._draft_custom_voices[i] = dlg.voice
+                    break
+            self._persist_custom_voices_now()
+            self.footer_status.setText(f"Updated custom voice '{dlg.voice.get('name')}'.")
+
+    def _activate_custom_voice(self, full_id: str) -> None:
+        self.config.voice = full_id
+        self._persist_custom_voices_now()
+        vshort, _vf, _isc = get_voice_display(self.config, full_id)
+        self.v_status_lbl.setText(f"Active voice switched to custom model: {vshort}.")
+        self.footer_status.setText(f"Active voice: {vshort}")
+
+    def _remove_custom_voice(self, cid: str) -> None:
+        self._draft_custom_voices = [c for c in self._draft_custom_voices if c.get("id") != cid]
+        if self.config.voice == f"{CUSTOM_VOICE_PREFIX}{cid}":
+            self.config.voice = VOICE_PACKS["noor"]["id"]
+        self._persist_custom_voices_now()
+        self.footer_status.setText("Removed custom voice model.")
+
+    def _preview_custom_voice_item(self, cv: Dict[str, Any]) -> None:
+        if not self.tts:
+            return
+        sample = str(cv.get("sample") or f"Hello {self.config.user_name}, this is {cv.get('name', 'your custom voice')}.")
+        self.v_status_lbl.setText(f"Testing {cv.get('name', 'Custom')} ({custom_voice_method_badge(str(cv.get('method') or ''))})...")
+        def _w():
+            err_box: List[str] = []
+            self.tts.speak(
+                sample,
+                rate_override=str(cv.get("rate") or "+0%"),
+                pitch_override=str(cv.get("pitch") or "+0Hz"),
+                allow_fallback=False,
+                on_error=lambda e: err_box.append(e),
+                custom_voice_override=cv,
+            )
+            if err_box:
+                self._sigs.preview_status.emit("voice", err_box[0], True)
+            else:
+                self._sigs.preview_status.emit("voice", f"Played {cv.get('name', 'Custom')}.", True)
+        threading.Thread(target=_w, daemon=True).start()
+
     def _on_voice_combo_changed(self, _idx: int) -> None:
-        key = self.voice_combo.currentData()
+        key = str(self.voice_combo.currentData() or "")
+        if key.startswith(CUSTOM_VOICE_PREFIX):
+            cv = next((c for c in self._draft_custom_voices if f"{CUSTOM_VOICE_PREFIX}{c.get('id')}" == key), None)
+            if cv:
+                self.v_sample_edit.setText(
+                    str(cv.get("sample") or f"Hello {self.config.user_name}, this is {cv.get('name', 'my custom voice')}.")
+                )
+                self.v_rate_slider.setValue(self._parse_signed_int(str(cv.get("rate") or "+0%"), 0))
+                self.v_pitch_slider.setValue(self._parse_signed_int(str(cv.get("pitch") or "+0Hz"), 0))
+            return
         info = VOICE_PACKS.get(key)
         if not info:
             return
@@ -2246,8 +3182,12 @@ class LumasMarkSetupWindow(QWidget):
             return default
 
     def _preview_saved_voice(self) -> None:
-        """Overview quick action: preview the CURRENT saved voice immediately."""
+        """Overview quick action: preview the CURRENT saved voice (built-in or custom) immediately."""
         if not self.tts:
+            return
+        cv = get_custom_voice_by_id(self.config, self.config.voice)
+        if cv is not None:
+            self._preview_custom_voice_item(cv)
             return
         key = next((k for k, v in VOICE_PACKS.items() if v["id"] == self.config.voice), None)
         sample = _voice_sample_for(key, self.config.user_name)
@@ -2263,10 +3203,15 @@ class LumasMarkSetupWindow(QWidget):
         threading.Thread(target=_work, daemon=True).start()
 
     def _preview_current_voice(self) -> None:
-        """Voice page preview: plays exact selected voice & instantly cancels any older preview."""
+        """Voice page preview: plays exact selected voice (built-in or custom) & cancels older preview."""
         if not self.tts:
             return
-        key = self.voice_combo.currentData()
+        key = str(self.voice_combo.currentData() or "")
+        if key.startswith(CUSTOM_VOICE_PREFIX):
+            cv = next((c for c in self._draft_custom_voices if f"{CUSTOM_VOICE_PREFIX}{c.get('id')}" == key), None)
+            if cv:
+                self._preview_custom_voice_item(cv)
+                return
         info = VOICE_PACKS.get(key)
         vid = info["id"] if info else self.config.voice
         short_name = info["label"].split("—")[0].strip() if info else vid
@@ -2690,7 +3635,8 @@ class LumasMarkSetupWindow(QWidget):
         m2d = QLabel(
             "• Pure Apple-styled monochrome Black, White & Silver interface with animated pill toggles\n"
             "• Live status & tool verification (checks active voice, provider, model & settings before speaking)\n"
-            "• Low-latency warm-loop neural TTS with instant cancellation & exact voice preview (20 voices)\n"
+            "• Low-latency warm-loop neural TTS with instant cancellation & exact voice preview (20 built-in voices)\n"
+            "• Custom Voice Models (6 methods: Edge Neural 300+ catalog, OpenAI/Kokoro API, ElevenLabs, Gemini TTS, Custom HTTP, Local CLI/ONNX)\n"
             "• Native Pakistani Urdu (Uzma — ur-PK-UzmaNeural) & Indian Urdu (Gul) — never Egyptian Arabic for Urdu\n"
             "• Visible Run on Windows Startup toggle on Overview, General & Permissions (Task Manager + Startup folder)\n"
             "• Auto-loading click-to-select model lists across Onboarding, Provider Editor & Models page\n"
@@ -2752,23 +3698,30 @@ class LumasMarkSetupWindow(QWidget):
         self.config.max_history_turns = int(self.mem_turns_spin.value())
         self.config.custom_instructions = self.mem_instructions.toPlainText().strip()
 
-        vkey = self.voice_combo.currentData()
-        if vkey in VOICE_PACKS:
+        self.config.custom_voices = copy.deepcopy(self._draft_custom_voices)
+        vkey = str(self.voice_combo.currentData() or "")
+        if vkey.startswith(CUSTOM_VOICE_PREFIX):
+            self.config.voice = vkey
+        elif vkey in VOICE_PACKS:
             self.config.voice = VOICE_PACKS[vkey]["id"]
         self.config.voice_rate = f"{self.v_rate_slider.value():+d}%"
         self.config.voice_pitch = f"{self.v_pitch_slider.value():+d}Hz"
-        if self.config.reply_language == "Urdu" and not self.config.voice.startswith("ur-"):
-            uzma = VOICE_PACKS["uzma"]
-            self.config.voice = uzma["id"]
-            self.config.voice_rate = uzma["rate"]
-            self.config.voice_pitch = uzma["pitch"]
-            idx = self.voice_combo.findData("uzma")
-            if idx >= 0:
-                self.voice_combo.blockSignals(True)
-                self.voice_combo.setCurrentIndex(idx)
-                self.voice_combo.blockSignals(False)
-            self.v_rate_slider.setValue(self._parse_signed_int(uzma["rate"], -4))
-            self.v_pitch_slider.setValue(self._parse_signed_int(uzma["pitch"], 0))
+        cv_active = get_custom_voice_by_id(self.config, self.config.voice)
+        is_custom_non_edge = cv_active is not None and str(cv_active.get("method") or "") != "edge_neural"
+        if self.config.reply_language == "Urdu" and not is_custom_non_edge and not self.config.voice.startswith("ur-"):
+            if cv_active is None or str(cv_active.get("voice_id") or "").startswith("ar-"):
+                uzma = VOICE_PACKS["uzma"]
+                self.config.voice = uzma["id"]
+                self.config.voice_rate = uzma["rate"]
+                self.config.voice_pitch = uzma["pitch"]
+                idx = self.voice_combo.findData("uzma")
+                if idx >= 0:
+                    self.voice_combo.blockSignals(True)
+                    self.voice_combo.setCurrentIndex(idx)
+                    self.voice_combo.blockSignals(False)
+                self.v_rate_slider.setValue(self._parse_signed_int(uzma["rate"], -4))
+                self.v_pitch_slider.setValue(self._parse_signed_int(uzma["pitch"], 0))
+        self._render_custom_voices()
         self.config.phrase_pause_ms = int(self.v_phrase_pause.value())
         self.config.sentence_pause_ms = int(self.v_sent_pause.value())
         self.config.auto_route_indic_voice = self.v_autoroute_sw.isChecked()

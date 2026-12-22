@@ -226,7 +226,7 @@ EXTRA_OPENAI_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "list_voices",
-            "description": "List all available neural female voice packs and show which voice is currently active.",
+            "description": "List all built-in and user-added custom voice models and show which voice is currently active.",
             "parameters": {"type": "object", "properties": {}},
         },
     },
@@ -234,7 +234,7 @@ EXTRA_OPENAI_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "set_voice",
-            "description": "Switch Lumas's active neural speaking voice live and save it to settings. Supports voice names ('Uzma', 'Swara', 'Salma', 'Noor', 'Sonia', 'Ava', 'Natasha', 'Libby', 'Emily', 'Clara', 'Neerja', 'Gul', 'Michelle', 'Emma', 'Aria', 'Jenny', 'Ana', 'Noura', 'Layla'), accents ('urdu', 'pakistani', 'british', 'hindi', 'egyptian', 'australian', 'indian'), or 'next'.",
+            "description": "Switch Lumas's active speaking voice live and save it to settings. Supports built-in names ('Uzma', 'Swara', 'Salma', 'Noor', 'Sonia', 'Ava', 'Natasha', 'Libby', 'Emily', 'Clara', 'Neerja', 'Gul', 'Michelle', 'Emma', 'Aria', 'Jenny', 'Ana', 'Noura', 'Layla'), user-added custom voice model names, accents ('urdu', 'pakistani', 'british', 'hindi', 'egyptian', 'australian', 'indian'), or 'next'.",
             "parameters": {
                 "type": "object",
                 "properties": {

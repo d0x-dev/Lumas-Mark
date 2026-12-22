@@ -24,6 +24,7 @@ from lumas.bubble_window import LumasBubbleWindow
 from lumas.config import (
     APP_NAME,
     BUBBLE_THEMES,
+    CUSTOM_VOICE_PREFIX,
     DEVELOPER_NAME,
     IS_FROZEN,
     MODEL_NAME,
@@ -33,7 +34,10 @@ from lumas.config import (
     RESOURCE_DIR,
     VOICE_PACKS,
     LumasConfig,
+    custom_voice_method_badge,
     format_live_status,
+    get_custom_voice_by_id,
+    get_voice_display,
     get_voice_info_by_id,
     get_wake_responses,
     resolve_voice_key_from_text,
@@ -240,19 +244,10 @@ class LumasController:
 
         menu.addSeparator()
 
-        # Girl Neural Voice Pack submenu
-        voice_menu = menu.addMenu("Voice Pack (Girl Neural)")
-        voice_group = QActionGroup(voice_menu)
-        voice_group.setExclusive(True)
+        # Neural Voice Pack submenu (built-in + user-added custom voice models)
+        self._voice_menu = menu.addMenu("Voice Pack (Built-in & Custom)")
         self._voice_actions = {}
-        for key, info in VOICE_PACKS.items():
-            act = QAction(info["label"], voice_menu)
-            act.setCheckable(True)
-            act.setChecked(self.config.voice == info["id"])
-            act.triggered.connect(lambda checked, k=key: self.select_voice(k))
-            voice_group.addAction(act)
-            voice_menu.addAction(act)
-            self._voice_actions[key] = act
+        self._rebuild_voice_menu()
 
         clear_action = QAction("Clear Conversation Memory", menu)
         clear_action.triggered.connect(self.clear_memory)
@@ -324,6 +319,38 @@ class LumasController:
         else:
             self.open_settings()
 
+    def _rebuild_voice_menu(self) -> None:
+        if not hasattr(self, "_voice_menu"):
+            return
+        self._voice_menu.clear()
+        voice_group = QActionGroup(self._voice_menu)
+        voice_group.setExclusive(True)
+        self._voice_actions = {}
+        for key, info in VOICE_PACKS.items():
+            act = QAction(info["label"], self._voice_menu)
+            act.setCheckable(True)
+            act.setChecked(self.config.voice == info["id"])
+            act.triggered.connect(lambda _c, k=key: self.select_voice(k))
+            voice_group.addAction(act)
+            self._voice_menu.addAction(act)
+            self._voice_actions[key] = act
+        customs = [
+            cv for cv in (self.config.custom_voices or [])
+            if isinstance(cv, dict) and cv.get("enabled", True) and cv.get("id")
+        ]
+        if customs:
+            self._voice_menu.addSeparator()
+            for cv in customs:
+                fid = f"{CUSTOM_VOICE_PREFIX}{cv['id']}"
+                badge = custom_voice_method_badge(str(cv.get("method") or ""))
+                act = QAction(f"[Custom] {cv.get('name', 'Custom')} — {badge}", self._voice_menu)
+                act.setCheckable(True)
+                act.setChecked(self.config.voice == fid)
+                act.triggered.connect(lambda _c, k=fid: self.select_voice(k))
+                voice_group.addAction(act)
+                self._voice_menu.addAction(act)
+                self._voice_actions[fid] = act
+
     def _apply_live_config(self) -> None:
         set_runtime_config(self.config)
         self.ai.refresh_from_config()
@@ -334,8 +361,7 @@ class LumasController:
             always_on_top=self.config.always_on_top,
             assistant_name=self.config.assistant_name,
         )
-        for key, act in self._voice_actions.items():
-            act.setChecked(VOICE_PACKS[key]["id"] == self.config.voice)
+        self._rebuild_voice_menu()
         auto_on = self._is_autostart_enabled()
         self.autostart_action.setChecked(auto_on)
         if self.setup_window is not None:
@@ -460,10 +486,26 @@ class LumasController:
             self.setup_window.sync_from_config()
 
     def _tool_set_voice(self, target: str) -> str:
-        key = resolve_voice_key_from_text(target, self.config.voice)
+        key = resolve_voice_key_from_text(target, self.config.voice, self.config.custom_voices)
         if not key:
-            names = ", ".join(v["label"].split("—")[0].strip() for v in VOICE_PACKS.values())
-            return f"Could not find a voice matching '{target}'. Available voices: {names}."
+            names = [v["label"].split("—")[0].strip() for v in VOICE_PACKS.values()]
+            names.extend(
+                str(cv.get("name"))
+                for cv in (self.config.custom_voices or [])
+                if isinstance(cv, dict) and cv.get("enabled", True) and cv.get("name")
+            )
+            return f"Could not find a voice matching '{target}'. Available voices: {', '.join(names)}."
+        if key.startswith(CUSTOM_VOICE_PREFIX):
+            cv = get_custom_voice_by_id(self.config, key)
+            if not cv:
+                return f"Custom voice '{target}' not found."
+            self.config.voice = key
+            self.config.voice_rate = str(cv.get("rate") or "+0%")
+            self.config.voice_pitch = str(cv.get("pitch") or "+0Hz")
+            self.config.save_settings()
+            log.info("AI tool switched to custom voice %s (%s)", cv.get("name"), cv.get("method"))
+            self.signals.sync_config_ui.emit()
+            return f"VERIFIED: Switched voice to custom model {cv.get('name')} ({custom_voice_method_badge(str(cv.get('method') or ''))})."
         info = VOICE_PACKS[key]
         self.config.voice = info["id"]
         self.config.voice_rate = info["rate"]
@@ -483,10 +525,13 @@ class LumasController:
                 chosen = "Egyptian Arabic"
             self.config.reply_language = chosen
             if chosen == "Urdu" and not self.config.voice.startswith("ur-"):
-                uzma = VOICE_PACKS["uzma"]
-                self.config.voice = uzma["id"]
-                self.config.voice_rate = uzma["rate"]
-                self.config.voice_pitch = uzma["pitch"]
+                cv_active = get_custom_voice_by_id(self.config, self.config.voice)
+                is_custom_non_edge = cv_active is not None and str(cv_active.get("method") or "") != "edge_neural"
+                if not is_custom_non_edge and (cv_active is None or str(cv_active.get("voice_id") or "").startswith("ar-")):
+                    uzma = VOICE_PACKS["uzma"]
+                    self.config.voice = uzma["id"]
+                    self.config.voice_rate = uzma["rate"]
+                    self.config.voice_pitch = uzma["pitch"]
         elif k in {"run_on_startup", "autostart"}:
             self.signals.autostart_requested.emit(truthy)
             return f"VERIFIED: Set Run on Windows Startup to {'ON' if truthy else 'OFF'}."
@@ -519,7 +564,7 @@ class LumasController:
         return f"VERIFIED: Updated {k} to {getattr(self.config, k)}."
 
     def _resolve_voice_key(self, query: str) -> str | None:
-        return resolve_voice_key_from_text(query, self.config.voice)
+        return resolve_voice_key_from_text(query, self.config.voice, self.config.custom_voices)
 
     def _try_handle_voice_command(self, clean: str) -> bool:
         low = re.sub(r"[?.!,]+$", "", clean.lower()).strip()
@@ -604,13 +649,16 @@ class LumasController:
             self.config.reply_language = chosen
             switched_urdu_voice = False
             if chosen == "Urdu" and not self.config.voice.startswith("ur-"):
-                uzma = VOICE_PACKS["uzma"]
-                self.config.voice = uzma["id"]
-                self.config.voice_rate = uzma["rate"]
-                self.config.voice_pitch = uzma["pitch"]
-                if "uzma" in self._voice_actions:
-                    self._voice_actions["uzma"].setChecked(True)
-                switched_urdu_voice = True
+                cv_active = get_custom_voice_by_id(self.config, self.config.voice)
+                is_custom_non_edge = cv_active is not None and str(cv_active.get("method") or "") != "edge_neural"
+                if not is_custom_non_edge and (cv_active is None or str(cv_active.get("voice_id") or "").startswith("ar-")):
+                    uzma = VOICE_PACKS["uzma"]
+                    self.config.voice = uzma["id"]
+                    self.config.voice_rate = uzma["rate"]
+                    self.config.voice_pitch = uzma["pitch"]
+                    if "uzma" in self._voice_actions:
+                        self._voice_actions["uzma"].setChecked(True)
+                    switched_urdu_voice = True
             self.config.save_settings()
             self.signals.sync_config_ui.emit()
             log.info("Switched reply language to %s (voice=%s)", chosen, self.config.voice)
@@ -636,12 +684,12 @@ class LumasController:
             r"\b(?:which|what|whose)\s+(?:voice|accent)(?:\s+(?:module|pack|model|id))?\b|\bcurrent\s+voice\b|\bmy\s+voice\s+setting\b",
             low,
         ) and not re.search(r"\b(?:change|switch|set|use|pick|choose|select)\b", low):
-            _vkey, vinfo = get_voice_info_by_id(self.config.voice)
-            vname = vinfo["label"].split("—")[0].strip() if vinfo else self.config.voice
-            vdesc = vinfo["label"] if vinfo else self.config.voice
+            _vshort, vdesc, is_custom = get_voice_display(self.config, self.config.voice)
+            total_v = len(VOICE_PACKS) + sum(1 for cv in (self.config.custom_voices or []) if isinstance(cv, dict) and cv.get("enabled", True))
+            tag = "custom voice model" if is_custom else f"({self.config.voice})"
             reply = (
-                f"I'm currently using {vdesc} ({self.config.voice}) at speed {self.config.voice_rate} "
-                f"and pitch {self.config.voice_pitch}. Say 'change voice' to hear all {len(VOICE_PACKS)} voices, or say 'use' plus any voice name."
+                f"I'm currently using {vdesc} {tag} at speed {self.config.voice_rate} "
+                f"and pitch {self.config.voice_pitch}. You have {total_v} voices available — say 'change voice' to hear them, or 'use' plus any name."
             )
             self.window.set_reply_text(reply)
             self._speak_async(reply, return_to_listening=True)
@@ -652,8 +700,7 @@ class LumasController:
             r"(?:help|commands|all commands|list commands|what can you do|show help|help menu|check status|my status|live status|my settings|show settings|current settings|what are my settings)",
             low,
         ):
-            _vkey, vinfo = get_voice_info_by_id(self.config.voice)
-            vname = vinfo["label"].split("—")[0].strip() if vinfo else self.config.voice
+            vname, _vd, _isc = get_voice_display(self.config, self.config.voice)
             prov = self.config.get_active_provider()
             on_count = sum(1 for v in self.config.data_sources.values() if v)
             reply = (
@@ -672,12 +719,17 @@ class LumasController:
             r"\b(?:can\s+you|are\s+you\s+able\s+to|could\s+you|do\s+you\s+have)\s+(?:change|switch|other|different|more)\s+(?:your\s+|the\s+)?voices?\b",
             low,
         ):
-            names_list = ", ".join(info["label"].split("—")[0].strip() for info in VOICE_PACKS.values())
-            _vk, vinfo = get_voice_info_by_id(self.config.voice)
-            cur_label = vinfo["label"].split("—")[0].strip() if vinfo else self.config.voice
+            names = [info["label"].split("—")[0].strip() for info in VOICE_PACKS.values()]
+            custom_names = [
+                str(cv.get("name"))
+                for cv in (self.config.custom_voices or [])
+                if isinstance(cv, dict) and cv.get("enabled", True) and cv.get("name")
+            ]
+            names.extend(custom_names)
+            cur_label, _cd, _isc = get_voice_display(self.config, self.config.voice)
             reply = (
-                f"Yes, I can! I'm currently using {cur_label}, and I have {len(VOICE_PACKS)} voices — "
-                f"{names_list}. Say 'change voice' to hear all of them, or say a name like 'use Swara', 'use Sonia', or 'use Noor'."
+                f"Yes, I can! I'm currently using {cur_label}, and I have {len(names)} voices — "
+                f"{', '.join(names)}. You can also add custom voice models in Settings under Voice & Preview via Edge ID, OpenAI API, ElevenLabs, Gemini TTS, HTTP, or local CLI."
             )
             self.window.set_reply_text(reply)
             self._speak_async(reply, return_to_listening=True)
@@ -777,6 +829,30 @@ class LumasController:
         threading.Thread(target=_worker, name="LumasVoicePreview", daemon=True).start()
 
     def select_voice(self, voice_key: str) -> None:
+        if voice_key.startswith(CUSTOM_VOICE_PREFIX):
+            cv = get_custom_voice_by_id(self.config, voice_key)
+            if not cv:
+                return
+            self._awaiting_voice_choice = False
+            self._cancel_event.set()
+            self._request_seq += 1
+            self.tts.stop()
+            self.config.voice = voice_key
+            self.config.voice_rate = str(cv.get("rate") or "+0%")
+            self.config.voice_pitch = str(cv.get("pitch") or "+0Hz")
+            self.config.save_settings()
+            if voice_key in self._voice_actions:
+                self._voice_actions[voice_key].setChecked(True)
+            if self.setup_window is not None:
+                self.setup_window.sync_from_config()
+            log.info("Switched to custom voice %s (%s)", cv.get("name"), cv.get("method"))
+            self._active = True
+            self.window.show_active_bubble()
+            reply = f"Hey {self.config.user_name}! I'm now using your custom voice {cv.get('name')}."
+            self.window.set_reply_text(reply)
+            self._speak_async(reply, return_to_listening=True)
+            return
+
         info = VOICE_PACKS.get(voice_key)
         if not info:
             return

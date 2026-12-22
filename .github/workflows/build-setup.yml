@@ -13,7 +13,7 @@ on:
       version:
         description: "Release version tag (used when create_release is true)"
         type: string
-        default: "2.3.0"
+        default: "2.4.0"
 
 permissions:
   contents: write
@@ -22,7 +22,7 @@ jobs:
   build-windows:
     runs-on: windows-latest
     env:
-      APP_VERSION: ${{ inputs.version || '2.3.0' }}
+      APP_VERSION: ${{ inputs.version || '2.4.0' }}
 
     steps:
       - name: Checkout repository
@@ -49,21 +49,51 @@ jobs:
           @'
           import asyncio, hashlib, edge_tts
           from PyQt6.QtWidgets import QApplication
-          from lumas.config import LumasConfig, BUBBLE_THEMES, VOICE_PACKS
+          from lumas.config import (
+              CUSTOM_VOICE_METHODS,
+              CUSTOM_VOICE_PREFIX,
+              LumasConfig,
+              BUBBLE_THEMES,
+              VOICE_PACKS,
+              get_voice_display,
+              make_custom_voice,
+              resolve_voice_key_from_text,
+          )
           from lumas.bubble_window import LumasBubbleWindow
-          from lumas.setup_window import LumasMarkSetupWindow, OnboardingDialog, ProviderEditorDialog
+          from lumas.setup_window import (
+              CustomVoiceEditorDialog,
+              LumasMarkSetupWindow,
+              OnboardingDialog,
+              ProviderEditorDialog,
+          )
 
-          # 1. Verify UI renders cleanly (Apple monochrome, escaped & labels, Run on Startup toggles, Urdu routing)
+          # 1. Verify UI, Urdu routing, and Custom Voice Models (6 methods)
           cfg = LumasConfig()
-          from lumas.tts_engine import _pick_voice_for_chunk
+          from lumas.tts_engine import (
+              _decode_audio_bytes,
+              _pick_voice_for_chunk,
+              _resolve_cmd_argv,
+              _substitute_json_placeholders,
+          )
           assert len(VOICE_PACKS) == 20 and "uzma" in VOICE_PACKS, f"Expected 20 voices with uzma, got {len(VOICE_PACKS)}"
+          assert len(CUSTOM_VOICE_METHODS) == 6
+          cv_gm = make_custom_voice("gemini_tts", "My Kore", voice_id="Kore", model="gemini-2.5-flash-preview-tts")
+          cv_oa = make_custom_voice("openai_tts", "Kokoro Local", base_url="http://localhost:8880/v1", voice_id="af_sky", model="kokoro")
+          cfg.custom_voices = [cv_gm, cv_oa]
+          assert resolve_voice_key_from_text("use my kore", "", cfg.custom_voices) == f"{CUSTOM_VOICE_PREFIX}{cv_gm['id']}"
+          assert get_voice_display(cfg, f"{CUSTOM_VOICE_PREFIX}{cv_gm['id']}")[2] is True
+          assert _substitute_json_placeholders({"t": "{{text}}", "v": "{{voice}}"}, {"text": 'hi "world"', "voice": "v1"}) == {"t": 'hi "world"', "v": "v1"}
+          assert _resolve_cmd_argv('piper.exe --model "{model}" --output_file "{output}"', "hi", "out.wav", model_path="m.onnx") == ["piper.exe", "--model", "m.onnx", "--output_file", "out.wav"]
+          raw_pcm = (b"\x00\x00\x00\x20\x00\x40\x00\x20") * 400
+          dec_pcm = _decode_audio_bytes(raw_pcm, mime_type="audio/L16;codec=pcm;rate=24000")
+          assert dec_pcm.size > 0
           assert _pick_voice_for_chunk("السلام علیکم، میں عظمیٰ ہوں۔", "ar-EG-SalmaNeural", "English") == "ur-PK-UzmaNeural"
           assert _pick_voice_for_chunk("ٹھیک ہے، اب میں اردو میں بات کروں گی۔", "en-US-AvaMultilingualNeural", "English") == "ur-PK-UzmaNeural"
           assert _pick_voice_for_chunk("Hello Furqaan", "ar-EG-SalmaNeural", "Urdu") == "ur-PK-UzmaNeural"
           assert _pick_voice_for_chunk("Hello Furqaan", "ur-IN-GulNeural", "Urdu") == "ur-IN-GulNeural"
           assert _pick_voice_for_chunk("Hello Furqaan", "ar-EG-SalmaNeural", "English") == "ar-EG-SalmaNeural"
           assert _pick_voice_for_chunk("تمام يا فندم، عامل إيه؟", "ar-EG-SalmaNeural", "Arabic") == "ar-EG-SalmaNeural"
-          print("URDU ROUTING OK: native ur-PK-UzmaNeural enforced (never Egyptian Arabic).")
+          print("URDU ROUTING + CUSTOM VOICE CORE OK: 6 methods, PCM decode, safe argv & JSON templates.")
 
           app = QApplication([])
           bw = LumasBubbleWindow()
@@ -75,12 +105,16 @@ jobs:
               ob._update_step_ui()
           ob._stop_mic_meter()
           pe = ProviderEditorDialog(cfg.providers[0])
+          cv_dlg = CustomVoiceEditorDialog(voice=cv_gm, user_name="Furqaan")
+          for meta in CUSTOM_VOICE_METHODS:
+              cv_dlg._select_method(meta["id"])
           sw = LumasMarkSetupWindow(cfg)
           for _g, pid, _lbl in sw.NAV_ITEMS:
               sw._select_page(pid)
           assert hasattr(sw, "ov_autostart_sw") and hasattr(sw, "gen_autostart") and hasattr(sw, "perm_autostart_sw")
+          assert hasattr(sw, "custom_voices_container")
           assert "&&" in sw._nav_buttons["profile"].text(), "Mnemonic & not escaped!"
-          print(f"UI OK: {len(sw.NAV_ITEMS)} pages, 3 onboarding steps, 3 Run-on-Startup toggles, 3 monochrome themes.")
+          print(f"UI OK: {len(sw.NAV_ITEMS)} pages, 3 onboarding steps, 6 custom voice methods, 3 Run-on-Startup toggles.")
 
           # 2. Live check distinct Edge Neural voices (retry once; tolerate Azure runner IP throttling)
           async def check_voices():

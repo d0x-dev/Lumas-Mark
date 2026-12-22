@@ -13,7 +13,7 @@ from typing import Any, Dict, List
 from dotenv import load_dotenv
 
 APP_NAME = "Lumas Mark"
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.4.0"
 DEVELOPER_NAME = "Furqaan"
 MODEL_NAME = "Lumas Mark2"
 MODEL_RELEASE_DATE = "22 December 2026"
@@ -388,6 +388,109 @@ VOICE_PACKS: Dict[str, Dict[str, str]] = {
 }
 
 DEFAULT_VOICE_ID = "ar-EG-SalmaNeural"
+CUSTOM_VOICE_PREFIX = "custom:"
+
+# 6 methods for adding custom voice models (mirrors multi-provider AI model setup)
+CUSTOM_VOICE_METHODS: List[Dict[str, str]] = [
+    {
+        "id": "edge_neural",
+        "badge": "Edge Neural",
+        "label": "Edge Neural Voice ID",
+        "summary": "Pick any of 300+ Microsoft Edge neural voices live (Urdu, Hindi, Arabic, English, Japanese, etc.).",
+    },
+    {
+        "id": "openai_tts",
+        "badge": "OpenAI API",
+        "label": "OpenAI-Compatible TTS API",
+        "summary": "OpenAI (/v1/audio/speech), Kokoro-FastAPI (local), AllTalk/XTTS, Groq, or any compatible server.",
+    },
+    {
+        "id": "elevenlabs",
+        "badge": "ElevenLabs",
+        "label": "ElevenLabs Voice / Clone",
+        "summary": "Connect any ElevenLabs premade or cloned voice ID — browse your account voices live.",
+    },
+    {
+        "id": "gemini_tts",
+        "badge": "Gemini TTS",
+        "label": "Google Gemini TTS",
+        "summary": "Gemini 2.5 Flash/Pro TTS (Kore, Aoede, Puck, Zephyr, etc.) with custom style prompt.",
+    },
+    {
+        "id": "custom_http",
+        "badge": "Custom HTTP",
+        "label": "Custom HTTP / REST Webhook",
+        "summary": "Call any custom GET/POST TTS endpoint with {{text}}/{{voice}} JSON template & headers.",
+    },
+    {
+        "id": "local_cmd",
+        "badge": "Local CLI",
+        "label": "Local CLI / ONNX Model File",
+        "summary": "Run Piper (.onnx), Kokoro CLI, Python scripts, or local speech binaries safely offline.",
+    },
+]
+
+GEMINI_TTS_VOICES: List[str] = [
+    "Kore", "Aoede", "Puck", "Zephyr", "Charon", "Fenrir", "Leda", "Orus",
+    "Callirrhoe", "Autonoe", "Enceladus", "Sulafat", "Vindemiatrix",
+]
+
+
+def custom_voice_method_badge(method: str) -> str:
+    for m in CUSTOM_VOICE_METHODS:
+        if m["id"] == method:
+            return m["badge"]
+    return method or "Custom"
+
+
+def make_custom_voice(
+    method: str,
+    name: str,
+    *,
+    voice_id: str = "",
+    base_url: str = "",
+    api_key: str = "",
+    model: str = "",
+    instructions: str = "",
+    speed: float = 1.0,
+    rate: str = "+0%",
+    pitch: str = "+0Hz",
+    stability: float = 0.5,
+    similarity: float = 0.75,
+    http_method: str = "POST",
+    body_template: str = "",
+    custom_headers: Dict[str, str] | None = None,
+    command_template: str = "",
+    model_path: str = "",
+    sample: str = "",
+    language_tag: str = "",
+    enabled: bool = True,
+    existing_id: str = "",
+) -> Dict[str, Any]:
+    cid = existing_id.strip() if existing_id.strip() else f"cv-{uuid.uuid4().hex[:8]}"
+    return {
+        "id": cid,
+        "method": (method or "edge_neural").strip(),
+        "name": (name or "Custom Voice").strip(),
+        "voice_id": voice_id.strip(),
+        "base_url": base_url.strip().rstrip("/"),
+        "api_key": api_key.strip(),
+        "model": model.strip(),
+        "instructions": instructions.strip(),
+        "speed": float(max(0.5, min(2.0, speed))),
+        "rate": (rate or "+0%").strip(),
+        "pitch": (pitch or "+0Hz").strip(),
+        "stability": float(max(0.0, min(1.0, stability))),
+        "similarity": float(max(0.0, min(1.0, similarity))),
+        "http_method": (http_method or "POST").strip().upper(),
+        "body_template": body_template.strip(),
+        "custom_headers": dict(custom_headers or {}),
+        "command_template": command_template.strip(),
+        "model_path": model_path.strip(),
+        "sample": sample.strip(),
+        "language_tag": language_tag.strip(),
+        "enabled": bool(enabled),
+    }
 
 WAKE_PHRASES: List[str] = [
     # Direct greetings & name
@@ -766,6 +869,9 @@ class LumasConfig:
     custom_data_sources: List[Dict[str, Any]] = field(default_factory=list)
     github_token: str = ""
 
+    # User-added custom voice models (Edge ID, OpenAI TTS, ElevenLabs, Gemini TTS, HTTP, Local CLI)
+    custom_voices: List[Dict[str, Any]] = field(default_factory=list)
+
     def get_active_provider(self) -> Dict[str, Any]:
         for p in self.providers:
             if p.get("id") == self.active_provider_id:
@@ -920,6 +1026,11 @@ class LumasConfig:
         if isinstance(data.get("custom_data_sources"), list):
             self.custom_data_sources = [c for c in data["custom_data_sources"] if isinstance(c, dict)]
 
+        if isinstance(data.get("custom_voices"), list):
+            self.custom_voices = [
+                cv for cv in data["custom_voices"] if isinstance(cv, dict) and str(cv.get("id") or "").strip()
+            ]
+
         # Developer is always fixed to Furqaan
         self.developer_name = DEVELOPER_NAME
 
@@ -965,6 +1076,7 @@ class LumasConfig:
             "data_sources": self.data_sources,
             "custom_data_sources": self.custom_data_sources,
             "github_token": self.github_token,
+            "custom_voices": self.custom_voices,
         }
 
     def save_settings(self) -> None:
@@ -977,6 +1089,39 @@ class LumasConfig:
             pass
 
 
+def get_custom_voice_by_id(
+    config: LumasConfig | None, voice_id: str
+) -> Dict[str, Any] | None:
+    """Return custom voice dict matching 'custom:<id>' (or raw '<id>'), or None."""
+    if config is None or not voice_id:
+        return None
+    raw = str(voice_id).strip()
+    if raw.startswith(CUSTOM_VOICE_PREFIX):
+        target_id = raw[len(CUSTOM_VOICE_PREFIX):]
+    else:
+        return None
+    for cv in getattr(config, "custom_voices", []) or []:
+        if isinstance(cv, dict) and str(cv.get("id") or "") == target_id:
+            return cv
+    return None
+
+
+def get_voice_display(config: LumasConfig | None, voice_id: str) -> tuple[str, str, bool]:
+    """Return (short_name, full_label, is_custom) for any built-in or custom voice ID."""
+    cv = get_custom_voice_by_id(config, voice_id)
+    if cv is not None:
+        name = str(cv.get("name") or cv.get("voice_id") or "Custom Voice").strip()
+        badge = custom_voice_method_badge(str(cv.get("method") or ""))
+        detail = str(cv.get("voice_id") or cv.get("model") or "").strip()
+        label = f"{name} — {badge}" + (f" ({detail})" if detail else "")
+        return name, label, True
+    _k, info = get_voice_info_by_id(voice_id)
+    if info:
+        short = info["label"].split("—")[0].strip()
+        return short, info["label"], False
+    return str(voice_id or "Unknown"), str(voice_id or "Unknown"), False
+
+
 def get_voice_info_by_id(voice_id: str) -> tuple[str, Dict[str, str]] | tuple[None, None]:
     """Return (voice_key, voice_dict) matching an Edge Neural voice ID."""
     vid = (voice_id or "").strip().lower()
@@ -986,17 +1131,44 @@ def get_voice_info_by_id(voice_id: str) -> tuple[str, Dict[str, str]] | tuple[No
     return None, None
 
 
-def resolve_voice_key_from_text(query: str, current_voice_id: str = "") -> str | None:
-    """Resolve a spoken or typed voice name/accent (e.g. 'swara', 'british', 'next') to a VOICE_PACKS key."""
+def resolve_voice_key_from_text(
+    query: str,
+    current_voice_id: str = "",
+    custom_voices: List[Dict[str, Any]] | None = None,
+) -> str | None:
+    """Resolve a spoken or typed voice name/accent (built-in or custom) to a key or 'custom:<id>'."""
     import re as _re
 
-    low = _re.sub(r"[^a-z\s]", " ", (query or "").lower()).strip()
+    low = _re.sub(r"[^a-z0-9\s]", " ", (query or "").lower()).strip()
     if not low:
         return None
+    enabled_customs = [
+        cv for cv in (custom_voices or [])
+        if isinstance(cv, dict) and cv.get("enabled", True) and str(cv.get("id") or "").strip()
+    ]
     if low == "next":
-        keys = list(VOICE_PACKS.keys())
-        cur_idx = next((i for i, k in enumerate(keys) if VOICE_PACKS[k]["id"] == current_voice_id), -1)
-        return keys[(cur_idx + 1) % len(keys)]
+        ids_and_keys = [(VOICE_PACKS[k]["id"], k) for k in VOICE_PACKS] + [
+            (f"{CUSTOM_VOICE_PREFIX}{cv['id']}", f"{CUSTOM_VOICE_PREFIX}{cv['id']}")
+            for cv in enabled_customs
+        ]
+        cur_idx = next((i for i, (vid, _k) in enumerate(ids_and_keys) if vid == current_voice_id), -1)
+        return ids_and_keys[(cur_idx + 1) % len(ids_and_keys)][1]
+
+    # Check user-added custom voice names first (longest match wins so custom names always feel exact)
+    custom_matches = sorted(
+        (
+            (str(cv.get("name") or "").strip().lower(), f"{CUSTOM_VOICE_PREFIX}{cv['id']}")
+            for cv in enabled_customs
+            if str(cv.get("name") or "").strip()
+        ),
+        key=lambda pair: len(pair[0]),
+        reverse=True,
+    )
+    for cname, cid in custom_matches:
+        cnorm = _re.sub(r"[^a-z0-9\s]", " ", cname).strip()
+        if cnorm and _re.search(rf"\b{_re.escape(cnorm)}\b", low):
+            return cid
+
     aliases = {
         "salma": ("salma", "egyptian", "egypt", "arabic"),
         "noura": ("noura", "noora", "kuwaiti", "gulf", "arab"),
@@ -1036,14 +1208,21 @@ def resolve_voice_key_from_text(query: str, current_voice_id: str = "") -> str |
 
 def format_live_status(config: LumasConfig, memory_turns: int = 0) -> str:
     """Build exact live ground-truth snapshot of every active Lumas Mark setting."""
-    vkey, vinfo = get_voice_info_by_id(config.voice)
-    vname = vinfo["label"].split("—")[0].strip() if vinfo else config.voice
-    vlabel = vinfo["label"] if vinfo else config.voice
+    vshort, vlabel, is_custom = get_voice_display(config, config.voice)
+    vkey, _vinfo = get_voice_info_by_id(config.voice)
     prov = config.get_active_provider()
     on_ds = [DEFAULT_DATA_SOURCES[k]["name"] for k, on in config.data_sources.items() if on and k in DEFAULT_DATA_SOURCES]
     off_ds = [DEFAULT_DATA_SOURCES[k]["name"] for k, on in config.data_sources.items() if not on and k in DEFAULT_DATA_SOURCES]
     custom_ds = [str(c.get("name", "Custom")) for c in (config.custom_data_sources or []) if isinstance(c, dict) and c.get("enabled", True)]
-    all_voices = ", ".join(info["label"].split("—")[0].strip() for info in VOICE_PACKS.values())
+    builtin_names = [info["label"].split("—")[0].strip() for info in VOICE_PACKS.values()]
+    enabled_cv = [cv for cv in (config.custom_voices or []) if isinstance(cv, dict) and cv.get("enabled", True)]
+    cv_names = [f"{cv.get('name', 'Custom')} ({custom_voice_method_badge(str(cv.get('method', '')))})" for cv in enabled_cv]
+    all_voices = ", ".join(builtin_names)
+    active_extra = ""
+    if is_custom:
+        cv = get_custom_voice_by_id(config, config.voice)
+        if cv:
+            active_extra = f", method={cv.get('method')}, model={cv.get('model') or 'default'}, target={cv.get('voice_id') or 'custom'}"
     perms = (
         f"PC Control={'ON' if config.enable_pc_control else 'OFF'}, "
         f"Screen OCR={'ON' if config.enable_screen_ocr else 'OFF'}, "
@@ -1057,9 +1236,10 @@ def format_live_status(config: LumasConfig, memory_turns: int = 0) -> str:
         f"LIVE RUNTIME STATUS (verified directly from settings right now — NEVER contradict this):\n"
         f"- App/Model: {APP_NAME} v{APP_VERSION} ({MODEL_NAME}, released {MODEL_RELEASE_DATE}; previous: {PREVIOUS_MODEL_NAME}, {PREVIOUS_MODEL_DATE})\n"
         f"- Developer: {DEVELOPER_NAME} | User Name: {config.user_name} | Assistant Name: {config.assistant_name}\n"
-        f"- Active Voice RIGHT NOW: {vlabel} [id={config.voice}, key={vkey or 'custom'}, rate={config.voice_rate}, pitch={config.voice_pitch}, phrase_pause={config.phrase_pause_ms}ms, sentence_pause={config.sentence_pause_ms}ms, auto_route_indic={'ON' if config.auto_route_indic_voice else 'OFF'}]\n"
-        f"- All {len(VOICE_PACKS)} Available Voices: {all_voices}\n"
-        f"- Reply Language Lock: {config.reply_language} | Speech Recognition: {config.speech_language}\n"
+        f"- Active Voice RIGHT NOW: {vlabel} [id={config.voice}, key={'custom' if is_custom else (vkey or 'custom')}{active_extra}, rate={config.voice_rate}, pitch={config.voice_pitch}, phrase_pause={config.phrase_pause_ms}ms, sentence_pause={config.sentence_pause_ms}ms, auto_route_indic={'ON' if config.auto_route_indic_voice else 'OFF'}]\n"
+        f"- Built-in Voices ({len(VOICE_PACKS)}): {all_voices}\n"
+        + (f"- Custom Voice Models ({len(cv_names)}): {', '.join(cv_names)}\n" if cv_names else "- Custom Voice Models: none added yet (6 methods available in Settings -> Voice & Preview)\n")
+        + f"- Reply Language Lock: {config.reply_language} | Speech Recognition: {config.speech_language}\n"
         f"- Active AI Provider: {prov.get('name')} ({prov.get('base_url')}) | Primary Model: {prov.get('primary_model')} | Fallbacks: {', '.join(prov.get('fallback_models') or []) or 'none'}\n"
         f"- Memory: {'ON' if config.keep_memory else 'OFF'} (max {config.max_history_turns} turns, currently holding {memory_turns} turns)\n"
         f"- Wake Word: {'ON' if config.enable_wake_word else 'OFF'} ({len(config.all_wake_phrases())} phrases) | Barge-In: {'ON' if config.enable_barge_in else 'OFF'} | Pause Tolerance: {config.vad_pause_seconds}s | Mic Sensitivity: {config.vad_sensitivity}\n"

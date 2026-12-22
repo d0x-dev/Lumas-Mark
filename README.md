@@ -5,8 +5,8 @@
 ## Download Installer (Built via GitHub Actions)
 
 Go to **[Releases](https://github.com/d0x-dev/Lumas-Mark/releases)** or the **Actions** tab to download:
-- `LumasMark-Setup-2.3.0.exe` — Windows x64 Setup Wizard (Start Menu + Desktop shortcut + optional silent Windows startup via Registry & Startup folder)
-- `LumasMark-Portable-2.3.0-win64.zip` — Portable build
+- `LumasMark-Setup-2.4.0.exe` — Windows x64 Setup Wizard (Start Menu + Desktop shortcut + optional silent Windows startup via Registry & Startup folder)
+- `LumasMark-Portable-2.4.0-win64.zip` — Portable build
 
 ## Features
 
@@ -16,11 +16,16 @@ Go to **[Releases](https://github.com/d0x-dev/Lumas-Mark/releases)** or the **Ac
 - **Multi-Provider AI & Click-to-Select Model Lists**:
   - Presets for NVIDIA Integrate, OpenAI, OpenRouter, Groq, Google Gemini, DeepSeek, Together AI, Mistral AI, Ollama (local), LM Studio (local), plus **Custom OpenAI-compatible Base URL & Headers**
   - Auto-loading **inline searchable model lists** across Onboarding, Provider Editor & Models page — click any model without typing
-- **Fast Exact Neural Female Voices (20 Voices) & Native Urdu Routing**:
-  - 20 Edge Neural female voices (`Salma`, `Noura`, `Layla`, `Noor`, `Noor Soft`, `Uzma`, `Gul`, `Ava`, `Natasha`, `Sonia`, `Libby`, `Emily`, `Clara`, `Neerja`, `Swara`, `Michelle`, `Emma`, `Aria`, `Jenny`, `Ana`)
-  - Native Pakistani Urdu (**`Uzma` — `ur-PK-UzmaNeural`**) with Indian Urdu (**`Gul` — `ur-IN-GulNeural`**) fallback — Urdu text and Urdu language lock never use an Egyptian Arabic voice
-  - Switching Reply Language to **Urdu** automatically switches the active voice to `Uzma`
-  - Single warm background asyncio loop + sequence cancellation (zero queueing delay or leaked sessions) + `allow_fallback=False` exact previews + 96-clip LRU cache
+- **Custom Voice Models (6 Methods) + 20 Built-In Neural Voices**:
+  - Built-in 20 Edge Neural female voices including native Pakistani Urdu (**`Uzma` — `ur-PK-UzmaNeural`**) & Indian Urdu (**`Gul`**) — Urdu text/language lock never uses an Egyptian Arabic voice
+  - Add, preview, switch, edit, or remove **Custom Voice Models** directly inside **Settings → Voice & Preview** using 6 methods:
+    1. **Edge Neural Voice ID** — live searchable catalog of 300+ Microsoft Edge voices
+    2. **OpenAI-Compatible TTS API** — OpenAI (`/v1/audio/speech`), Kokoro Local (`localhost:8880/v1`), Groq PlayAI, AllTalk/XTTS, or any compatible endpoint
+    3. **ElevenLabs Voice / Clone** — live `/v1/voices` account fetcher, model selector, stability & similarity sliders
+    4. **Google Gemini TTS** — `gemini-2.5-flash-preview-tts` / `pro` (`Kore`, `Aoede`, `Puck`, `Zephyr`, etc.) with custom style prompt & native 24kHz PCM decoding
+    5. **Custom HTTP / REST Webhook** — GET/POST/PUT with safe `{{text}}` / `{{voice}}` JSON templates & custom headers
+    6. **Local CLI / ONNX Model File** — Piper (`.onnx`), Kokoro CLI, or PowerShell SAPI via safe `shell=False` execution
+  - Single warm background asyncio loop + sequence cancellation + `allow_fallback=False` exact previews + skips paid API prewarming on startup
 - **Visible Run on Windows Startup**:
   - One-click **Run on Windows Startup** toggle right on **Overview**, **General & Bubble**, and **Permissions** (with **Open Startup Apps** shortcut)
   - Writes both `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\LumasMark` (appears in **Task Manager → Startup apps**) and the Windows Startup folder shortcut

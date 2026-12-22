@@ -1443,14 +1443,23 @@ class PCController:
                 return format_live_status(self.config), None
 
             if act == "list_voices":
-                from lumas.config import VOICE_PACKS, get_voice_info_by_id
+                from lumas.config import VOICE_PACKS, custom_voice_method_badge, get_voice_display
                 cur_id = str(getattr(self.config, "voice", "")) if self.config else ""
-                _ck, ci = get_voice_info_by_id(cur_id)
-                cur_name = ci["label"].split("—")[0].strip() if ci else cur_id
-                lines = [f"CURRENTLY ACTIVE VOICE: {cur_name} ({cur_id})", f"ALL {len(VOICE_PACKS)} AVAILABLE VOICES:"]
+                cur_name, cur_label, _isc = get_voice_display(self.config, cur_id)
+                lines = [f"CURRENTLY ACTIVE VOICE: {cur_label} ({cur_id})", f"ALL {len(VOICE_PACKS)} BUILT-IN VOICES:"]
                 for k, info in VOICE_PACKS.items():
                     mark = " [ACTIVE]" if info["id"] == cur_id else ""
                     lines.append(f"- {k}: {info['label']}{mark}")
+                customs = [
+                    cv for cv in (getattr(self.config, "custom_voices", []) or [])
+                    if isinstance(cv, dict) and cv.get("enabled", True) and cv.get("id")
+                ]
+                if customs:
+                    lines.append(f"CUSTOM VOICE MODELS ({len(customs)}):")
+                    for cv in customs:
+                        fid = f"custom:{cv['id']}"
+                        mark = " [ACTIVE]" if fid == cur_id else ""
+                        lines.append(f"- {fid}: {cv.get('name')} ({custom_voice_method_badge(str(cv.get('method') or ''))}){mark}")
                 return "\n".join(lines), None
 
             if act == "set_voice":
@@ -1459,10 +1468,21 @@ class PCController:
                     return "No voice name provided.", None
                 if self._on_voice_change is not None:
                     return self._on_voice_change(target), None
-                from lumas.config import VOICE_PACKS, resolve_voice_key_from_text
-                key = resolve_voice_key_from_text(target, getattr(self.config, "voice", ""))
+                from lumas.config import VOICE_PACKS, get_custom_voice_by_id, resolve_voice_key_from_text
+                key = resolve_voice_key_from_text(
+                    target,
+                    getattr(self.config, "voice", ""),
+                    getattr(self.config, "custom_voices", None),
+                )
                 if not key or self.config is None:
                     return f"Could not find a voice matching '{target}'.", None
+                if key.startswith("custom:"):
+                    cv = get_custom_voice_by_id(self.config, key)
+                    if not cv:
+                        return f"Custom voice '{target}' not found.", None
+                    self.config.voice = key
+                    self.config.save_settings()
+                    return f"Switched voice to custom model {cv.get('name')}.", None
                 info = VOICE_PACKS[key]
                 self.config.voice = info["id"]
                 self.config.voice_rate = info["rate"]

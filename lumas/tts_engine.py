@@ -10,19 +10,29 @@ Fixes:
 from __future__ import annotations
 
 import asyncio
+import base64
 import collections
 import concurrent.futures
+import json
 import logging
+import os
 import re
+import shlex
+import subprocess
+import sys
+import tempfile
 import threading
-from typing import Callable, List, Optional, Tuple
+import urllib.parse
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import edge_tts
+import httpx
 import miniaudio
 import numpy as np
 import sounddevice as sd
 
-from lumas.config import LumasConfig, WAKE_GREETINGS
+from lumas.config import CUSTOM_VOICE_PREFIX, LumasConfig, WAKE_GREETINGS, get_custom_voice_by_id
 
 log = logging.getLogger(__name__)
 
@@ -178,6 +188,281 @@ def _decode_mp3_to_pcm(mp3_bytes: bytes) -> np.ndarray:
     return _smooth_and_trim_pcm(pcm, SAMPLE_RATE)
 
 
+def _decode_audio_bytes(raw_bytes: bytes, mime_type: str = "", default_sr: int = SAMPLE_RATE) -> np.ndarray:
+    """Decode MP3/WAV/OGG/FLAC via miniaudio OR raw PCM/L16 (e.g. Google Gemini TTS) to 24kHz float32."""
+    if not raw_bytes:
+        return np.zeros(0, dtype=np.float32)
+    mt = (mime_type or "").lower()
+    if "pcm" in mt or "audio/l16" in mt:
+        sr_match = re.search(r"rate=(\d+)", mt)
+        src_sr = int(sr_match.group(1)) if sr_match else default_sr
+        usable = len(raw_bytes) - (len(raw_bytes) % 2)
+        if usable <= 0:
+            return np.zeros(0, dtype=np.float32)
+        pcm = np.frombuffer(raw_bytes[:usable], dtype="<i2").astype(np.float32) / 32768.0
+        if src_sr != SAMPLE_RATE and pcm.size > 1:
+            new_len = max(1, int(round(pcm.size * SAMPLE_RATE / src_sr)))
+            x_old = np.linspace(0.0, 1.0, pcm.size, endpoint=False)
+            x_new = np.linspace(0.0, 1.0, new_len, endpoint=False)
+            pcm = np.interp(x_new, x_old, pcm).astype(np.float32)
+        return _smooth_and_trim_pcm(pcm, SAMPLE_RATE)
+    return _decode_mp3_to_pcm(raw_bytes)
+
+
+def _rate_str_to_speed_float(rate_str: str, base_speed: float = 1.0) -> float:
+    m = re.search(r"([+-]?\d+)", str(rate_str or ""))
+    if not m:
+        return max(0.5, min(2.0, float(base_speed)))
+    pct = int(m.group(1))
+    return max(0.5, min(2.0, float(base_speed) * (1.0 + pct / 100.0)))
+
+
+def _substitute_json_placeholders(obj: Any, mapping: Dict[str, str]) -> Any:
+    """Safely substitute {{text}}, {{voice}}, {{model}} inside parsed JSON values (no escaping bugs)."""
+    if isinstance(obj, str):
+        out = obj
+        for k, v in mapping.items():
+            out = out.replace(f"{{{{{k}}}}}", v)
+        return out
+    if isinstance(obj, list):
+        return [_substitute_json_placeholders(item, mapping) for item in obj]
+    if isinstance(obj, dict):
+        return {k: _substitute_json_placeholders(v, mapping) for k, v in obj.items()}
+    return obj
+
+
+def _resolve_cmd_argv(
+    template: str,
+    text: str,
+    output_path: str,
+    model_path: str = "",
+    voice_name: str = "",
+) -> List[str]:
+    """Tokenize CLI command safely with shell=False and substitute placeholders inside individual tokens."""
+    tokens = shlex.split(template.strip(), posix=(sys.platform != "win32"))
+    argv: List[str] = []
+    for tok in tokens:
+        if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in {"'", '"'}:
+            tok = tok[1:-1]
+        tok = (
+            tok.replace("{text}", text)
+            .replace("{output}", output_path)
+            .replace("{model}", model_path)
+            .replace("{voice}", voice_name)
+        )
+        argv.append(tok)
+    return argv
+
+
+def list_all_edge_voices() -> List[Dict[str, str]]:
+    """Fetch live catalog of all Microsoft Edge Neural voices (name, locale, gender)."""
+    async def _go():
+        return await edge_tts.list_voices()
+
+    voices = asyncio.run(_go())
+    out: List[Dict[str, str]] = []
+    for v in voices or []:
+        short = str(v.get("ShortName") or "").strip()
+        if not short:
+            continue
+        out.append(
+            {
+                "id": short,
+                "locale": str(v.get("Locale") or ""),
+                "gender": str(v.get("Gender") or ""),
+                "label": f"{short}  [{v.get('Locale', '')} · {v.get('Gender', '')}]",
+            }
+        )
+    out.sort(key=lambda x: (x["locale"], x["id"]))
+    return out
+
+
+def list_elevenlabs_voices(api_key: str, base_url: str = "https://api.elevenlabs.io/v1") -> List[Dict[str, str]]:
+    """Fetch available voices from an ElevenLabs account."""
+    key = (api_key or "").strip()
+    if not key:
+        raise ValueError("Please enter your ElevenLabs API key first.")
+    base = (base_url or "https://api.elevenlabs.io/v1").strip().rstrip("/")
+    with httpx.Client(timeout=15.0, follow_redirects=True) as client:
+        r = client.get(f"{base}/voices", headers={"xi-api-key": key})
+        if r.status_code != 200:
+            raise RuntimeError(f"HTTP {r.status_code}: {r.text[:180]}")
+        data = r.json()
+    out: List[Dict[str, str]] = []
+    for v in data.get("voices") or []:
+        vid = str(v.get("voice_id") or "").strip()
+        name = str(v.get("name") or vid).strip()
+        cat = str(v.get("category") or "").strip()
+        if vid:
+            out.append({"id": vid, "name": name, "label": f"{name}  [{cat or 'voice'}]  ({vid[:8]}...)"})
+    return out
+
+
+def _synth_custom_voice_pcm(cv: Dict[str, Any], text: str, rate_override: str = "") -> np.ndarray:
+    """Synthesize speech using any non-Edge custom voice backend (OpenAI, ElevenLabs, Gemini, HTTP, CLI)."""
+    method = str(cv.get("method") or "").strip().lower()
+    headers = dict(cv.get("custom_headers") or {})
+    api_key = str(cv.get("api_key") or "").strip()
+    base_url = str(cv.get("base_url") or "").strip().rstrip("/")
+    voice_id = str(cv.get("voice_id") or "").strip()
+    model = str(cv.get("model") or "").strip()
+    instructions = str(cv.get("instructions") or "").strip()
+
+    if method == "openai_tts":
+        endpoint = base_url or "https://api.openai.com/v1"
+        if not endpoint.endswith("/audio/speech"):
+            endpoint = f"{endpoint}/audio/speech"
+        if api_key and "Authorization" not in headers:
+            headers["Authorization"] = f"Bearer {api_key}"
+        headers.setdefault("Content-Type", "application/json")
+        speed = float(cv.get("speed") or 1.0)
+        if rate_override and rate_override != "+0%":
+            speed = _rate_str_to_speed_float(rate_override, base_speed=speed)
+        payload: Dict[str, Any] = {
+            "model": model or "tts-1",
+            "voice": voice_id or "nova",
+            "input": text,
+            "response_format": "mp3",
+            "speed": round(max(0.25, min(4.0, speed)), 2),
+        }
+        if instructions:
+            payload["instructions"] = instructions
+        with httpx.Client(timeout=28.0, follow_redirects=True) as client:
+            resp = client.post(endpoint, headers=headers, json=payload)
+            if resp.status_code != 200:
+                raise RuntimeError(f"OpenAI TTS HTTP {resp.status_code}: {resp.text[:200]}")
+            return _decode_audio_bytes(resp.content, resp.headers.get("content-type", ""))
+
+    if method == "elevenlabs":
+        if not api_key:
+            raise ValueError("ElevenLabs API key is required.")
+        if not voice_id:
+            raise ValueError("ElevenLabs Voice ID is required.")
+        base = base_url or "https://api.elevenlabs.io/v1"
+        endpoint = f"{base}/text-to-speech/{urllib.parse.quote(voice_id)}"
+        headers.setdefault("xi-api-key", api_key)
+        headers.setdefault("Content-Type", "application/json")
+        headers.setdefault("Accept", "audio/mpeg")
+        payload = {
+            "text": text,
+            "model_id": model or "eleven_multilingual_v2",
+            "voice_settings": {
+                "stability": float(cv.get("stability", 0.5)),
+                "similarity_boost": float(cv.get("similarity", 0.75)),
+            },
+        }
+        with httpx.Client(timeout=28.0, follow_redirects=True) as client:
+            resp = client.post(endpoint, headers=headers, json=payload)
+            if resp.status_code != 200:
+                raise RuntimeError(f"ElevenLabs HTTP {resp.status_code}: {resp.text[:200]}")
+            return _decode_audio_bytes(resp.content, resp.headers.get("content-type", "audio/mpeg"))
+
+    if method == "gemini_tts":
+        if not api_key:
+            raise ValueError("Google Gemini API key is required.")
+        base = base_url or "https://generativelanguage.googleapis.com/v1beta"
+        mdl = model or "gemini-2.5-flash-preview-tts"
+        endpoint = f"{base}/models/{urllib.parse.quote(mdl)}:generateContent"
+        headers.setdefault("Content-Type", "application/json")
+        prompt_text = f"{instructions}: {text}" if instructions else text
+        payload = {
+            "contents": [{"parts": [{"text": prompt_text}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {
+                    "voiceConfig": {
+                        "prebuiltVoiceConfig": {
+                            "voiceName": voice_id or "Kore",
+                        }
+                    }
+                },
+            },
+        }
+        with httpx.Client(timeout=32.0, follow_redirects=True) as client:
+            resp = client.post(endpoint, params={"key": api_key}, headers=headers, json=payload)
+            if resp.status_code != 200:
+                raise RuntimeError(f"Gemini TTS HTTP {resp.status_code}: {resp.text[:200]}")
+            data = resp.json()
+        parts = (
+            ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+        )
+        for part in parts:
+            inline = part.get("inlineData") or part.get("inline_data")
+            if isinstance(inline, dict) and inline.get("data"):
+                raw = base64.b64decode(inline["data"])
+                mime = str(inline.get("mimeType") or inline.get("mime_type") or "audio/L16;codec=pcm;rate=24000")
+                return _decode_audio_bytes(raw, mime_type=mime, default_sr=24000)
+        raise RuntimeError("Gemini TTS response did not include audio inlineData.")
+
+    if method == "custom_http":
+        if not base_url:
+            raise ValueError("Custom HTTP endpoint URL is required.")
+        if api_key and "Authorization" not in headers:
+            headers["Authorization"] = f"Bearer {api_key}"
+        verb = str(cv.get("http_method") or "POST").strip().upper()
+        if verb not in {"GET", "POST", "PUT"}:
+            verb = "POST"
+        url = (
+            base_url
+            .replace("{text}", urllib.parse.quote_plus(text))
+            .replace("{voice}", urllib.parse.quote_plus(voice_id))
+            .replace("{model}", urllib.parse.quote_plus(model))
+        )
+        body_tpl = str(cv.get("body_template") or "").strip()
+        json_payload = None
+        if verb != "GET":
+            mapping = {"text": text, "voice": voice_id, "model": model}
+            if body_tpl:
+                parsed = json.loads(body_tpl)
+                json_payload = _substitute_json_placeholders(parsed, mapping)
+            else:
+                json_payload = {"text": text, "voice": voice_id, "model": model}
+            headers.setdefault("Content-Type", "application/json")
+        with httpx.Client(timeout=28.0, follow_redirects=True) as client:
+            resp = client.request(verb, url, headers=headers, json=json_payload)
+            if resp.status_code != 200:
+                raise RuntimeError(f"Custom HTTP TTS {resp.status_code}: {resp.text[:200]}")
+            return _decode_audio_bytes(resp.content, resp.headers.get("content-type", ""))
+
+    if method == "local_cmd":
+        cmd_tpl = str(cv.get("command_template") or "").strip()
+        if not cmd_tpl:
+            raise ValueError("Local CLI command template is required (use {text} and {output}).")
+        model_path = str(cv.get("model_path") or "").strip()
+        fd, tmp_wav = tempfile.mkstemp(prefix="lumas_tts_", suffix=".wav")
+        os.close(fd)
+        try:
+            argv = _resolve_cmd_argv(cmd_tpl, text, tmp_wav, model_path=model_path, voice_name=voice_id)
+            if not argv:
+                raise ValueError("Command template resolved to empty arguments.")
+            # If template omits {output}, pipe text via stdin only when {text} wasn't used
+            stdin_data = None
+            if "{text}" not in cmd_tpl:
+                stdin_data = text.encode("utf-8")
+            proc = subprocess.run(
+                argv,
+                input=stdin_data,
+                capture_output=True,
+                timeout=35,
+                shell=False,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+            )
+            if proc.returncode != 0:
+                err_txt = (proc.stderr or proc.stdout or b"").decode("utf-8", errors="ignore").strip()
+                raise RuntimeError(f"Local CLI exited {proc.returncode}: {err_txt[:180]}")
+            out_bytes = Path(tmp_wav).read_bytes() if Path(tmp_wav).exists() else b""
+            if not out_bytes:
+                raise RuntimeError("Local CLI finished but wrote no audio to {output}.")
+            return _decode_audio_bytes(out_bytes, "")
+        finally:
+            try:
+                Path(tmp_wav).unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    raise ValueError(f"Unsupported custom voice method: '{method}'.")
+
+
 class _AsyncSynthLoop:
     """Single warm background asyncio loop so aiohttp sessions close cleanly with zero leaks."""
 
@@ -262,6 +547,9 @@ class NeuralTTSEngine:
 
     def _prewarm_greetings(self) -> None:
         voice = self.config.voice
+        if str(voice or "").startswith(CUSTOM_VOICE_PREFIX):
+            # Never burn paid custom TTS API credits (ElevenLabs/OpenAI/Gemini) during silent startup
+            return
         rate = self.config.voice_rate
         pitch = self.config.voice_pitch
 
@@ -381,9 +669,46 @@ class NeuralTTSEngine:
         allow_fallback: bool = True,
         auto_route: bool = True,
         reply_language: str = "",
+        custom_voice: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Optional[np.ndarray], Optional[str]]:
         if self._is_cancelled(seq):
             return None, None
+
+        # Route custom voice models (OpenAI, ElevenLabs, Gemini, HTTP, Local CLI, or custom Edge ID)
+        if custom_voice is not None:
+            method = str(custom_voice.get("method") or "edge_neural").strip().lower()
+            if method == "edge_neural":
+                edge_vid = str(custom_voice.get("voice_id") or "").strip()
+                if not edge_vid:
+                    return None, "Custom Edge voice ID is empty."
+                voice = edge_vid
+            else:
+                ckey = (
+                    f"custom:{custom_voice.get('id', 'draft')}:{method}:{custom_voice.get('voice_id', '')}:{custom_voice.get('model', '')}",
+                    rate,
+                    pitch,
+                    chunk_text,
+                )
+                cached_cv = self._cache_get(ckey)
+                if cached_cv is not None:
+                    return cached_cv, None
+                try:
+                    pcm = _synth_custom_voice_pcm(custom_voice, chunk_text, rate_override=rate)
+                    if self._is_cancelled(seq):
+                        return None, None
+                    if pcm.size == 0:
+                        return None, f"Custom voice '{custom_voice.get('name', 'Custom')}' returned empty audio."
+                    if len(chunk_text) <= 180 and custom_voice.get("id"):
+                        self._cache_put(ckey, pcm)
+                    return pcm, None
+                except Exception as exc:
+                    err_msg = f"Custom voice '{custom_voice.get('name', 'Custom')}' failed: {exc}"
+                    log.warning(err_msg)
+                    if not allow_fallback:
+                        return None, err_msg
+                    # On live reply errors, fall back cleanly to default Edge voice so Lumas never stays mute
+                    voice = URDU_VOICE_ID if (reply_language or "").lower() == "urdu" else MULTILINGUAL_PRIMARY_ID
+
         chosen_voice = (
             _pick_voice_for_chunk(chunk_text, voice, reply_language)
             if (auto_route and allow_fallback)
@@ -456,6 +781,7 @@ class NeuralTTSEngine:
         pitch_override: Optional[str] = None,
         allow_fallback: bool = True,
         on_error: Optional[Callable[[str], None]] = None,
+        custom_voice_override: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Synthesize & play immediately, cancelling any older speech/preview cleanly."""
         spoken = _sanitize_for_natural_speech(text)
@@ -466,17 +792,37 @@ class NeuralTTSEngine:
         voice = voice_override or self.config.voice
         rate = rate_override if rate_override is not None else self.config.voice_rate
         pitch = pitch_override if pitch_override is not None else self.config.voice_pitch
+
+        custom_voice = custom_voice_override
+        if custom_voice is None and str(voice).startswith(CUSTOM_VOICE_PREFIX):
+            custom_voice = get_custom_voice_by_id(self.config, voice)
+            if custom_voice is None:
+                msg = f"Custom voice '{voice}' not found. Open Settings -> Voice & Preview."
+                log.warning(msg)
+                if on_error:
+                    on_error(msg)
+                return
+
         auto_route = bool(getattr(self.config, "auto_route_indic_voice", True)) and allow_fallback
         reply_language = str(getattr(self.config, "reply_language", "") or "")
-        effective_voice = _pick_voice_for_chunk(spoken, voice, reply_language) if auto_route else voice
-        log.info(
-            "Speaking [seq=%d, voice=%s, routed=%s, lang=%s, rate=%s, pitch=%s, fallback=%s]: %s",
-            seq, voice, effective_voice, reply_language or "auto", rate, pitch, allow_fallback, spoken[:80],
-        )
+        if custom_voice is not None:
+            m = str(custom_voice.get("method") or "edge_neural").lower()
+            effective_voice = str(custom_voice.get("voice_id") or "") if m == "edge_neural" else f"custom:{custom_voice.get('id', 'draft')}:{m}"
+            log.info(
+                "Speaking [seq=%d, custom=%s, method=%s, lang=%s, fallback=%s]: %s",
+                seq, custom_voice.get("name", "Custom"), m, reply_language or "auto", allow_fallback, spoken[:80],
+            )
+            cached_exact = None
+        else:
+            effective_voice = _pick_voice_for_chunk(spoken, voice, reply_language) if auto_route else voice
+            log.info(
+                "Speaking [seq=%d, voice=%s, routed=%s, lang=%s, rate=%s, pitch=%s, fallback=%s]: %s",
+                seq, voice, effective_voice, reply_language or "auto", rate, pitch, allow_fallback, spoken[:80],
+            )
+            # Fast path: exact cached greeting/preview starts playback immediately without waiting
+            exact_key = (effective_voice, rate, pitch, spoken)
+            cached_exact = self._cache_get(exact_key)
 
-        # Fast path: exact cached greeting/preview starts playback immediately without waiting
-        exact_key = (effective_voice, rate, pitch, spoken)
-        cached_exact = self._cache_get(exact_key)
         if cached_exact is not None:
             self._play_single_pcm_when_ready(cached_exact, seq, FINAL_TAIL_PAD_MS)
             return
@@ -495,7 +841,7 @@ class NeuralTTSEngine:
             pcm, err = self._fetch_chunk_pcm(
                 chunk_text, voice, rate, pitch, seq,
                 allow_fallback=allow_fallback, auto_route=auto_route,
-                reply_language=reply_language,
+                reply_language=reply_language, custom_voice=custom_voice,
             )
             if self._is_cancelled(seq):
                 return
@@ -512,7 +858,7 @@ class NeuralTTSEngine:
                 (
                     pool.submit(
                         self._fetch_chunk_pcm, c, voice, rate, pitch, seq,
-                        allow_fallback, auto_route, reply_language,
+                        allow_fallback, auto_route, reply_language, custom_voice,
                     ),
                     pause_ms,
                 )
