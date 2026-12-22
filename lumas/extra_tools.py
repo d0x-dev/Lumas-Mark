@@ -214,6 +214,59 @@ EXTRA_OPENAI_TOOLS: List[Dict[str, Any]] = [
             "parameters": {"type": "object", "properties": {}},
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_live_status",
+            "description": "Check live verified Lumas Mark runtime state BEFORE answering any question about your current voice, model, AI provider, language, memory, permissions, data sources, Shazam, or settings.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_voices",
+            "description": "List all available neural female voice packs and show which voice is currently active.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_voice",
+            "description": "Switch Lumas's active neural speaking voice live and save it to settings. Supports voice names ('Swara', 'Salma', 'Noor', 'Sonia', 'Ava', 'Natasha', 'Libby', 'Emily', 'Clara', 'Neerja', 'Gul', 'Michelle', 'Emma', 'Aria', 'Jenny', 'Ana', 'Noura', 'Layla'), accents ('british', 'hindi', 'urdu', 'egyptian', 'australian', 'indian'), or 'next'.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "voice": {"type": "string", "description": "Voice name, key, accent, or 'next'."}
+                },
+                "required": ["voice"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_setting",
+            "description": "Change a live Lumas Mark setting and save it immediately (e.g. reply_language, keep_memory, enable_song_recognition, enable_barge_in, enable_wake_word, voice_rate, voice_pitch, bubble_theme, followup_seconds, vad_pause_seconds).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "key": {
+                        "type": "string",
+                        "enum": [
+                            "reply_language", "speech_language", "keep_memory",
+                            "enable_song_recognition", "enable_barge_in", "enable_wake_word",
+                            "voice_rate", "voice_pitch", "bubble_theme",
+                            "followup_seconds", "vad_pause_seconds", "vad_sensitivity",
+                        ],
+                    },
+                    "value": {"type": "string", "description": "New value (e.g. 'true', 'false', 'Hindi', 'English', '-5%', 'solid_black')."},
+                },
+                "required": ["key", "value"],
+            },
+        },
+    },
 ]
 
 WMO_CODES: Dict[int, str] = {

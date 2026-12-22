@@ -13,7 +13,7 @@ from typing import Any, Dict, List
 from dotenv import load_dotenv
 
 APP_NAME = "Lumas Mark"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 DEVELOPER_NAME = "Furqaan"
 MODEL_NAME = "Lumas Mark2"
 MODEL_RELEASE_DATE = "22 December 2026"
@@ -968,3 +968,92 @@ class LumasConfig:
             )
         except Exception:
             pass
+
+
+def get_voice_info_by_id(voice_id: str) -> tuple[str, Dict[str, str]] | tuple[None, None]:
+    """Return (voice_key, voice_dict) matching an Edge Neural voice ID."""
+    vid = (voice_id or "").strip().lower()
+    for key, info in VOICE_PACKS.items():
+        if str(info.get("id", "")).lower() == vid:
+            return key, info
+    return None, None
+
+
+def resolve_voice_key_from_text(query: str, current_voice_id: str = "") -> str | None:
+    """Resolve a spoken or typed voice name/accent (e.g. 'swara', 'british', 'next') to a VOICE_PACKS key."""
+    import re as _re
+
+    low = _re.sub(r"[^a-z\s]", " ", (query or "").lower()).strip()
+    if not low:
+        return None
+    if low == "next":
+        keys = list(VOICE_PACKS.keys())
+        cur_idx = next((i for i, k in enumerate(keys) if VOICE_PACKS[k]["id"] == current_voice_id), -1)
+        return keys[(cur_idx + 1) % len(keys)]
+    aliases = {
+        "salma": ("salma", "egyptian", "egypt", "arabic"),
+        "noura": ("noura", "noora", "kuwaiti", "gulf", "arab"),
+        "layla": ("layla", "laila", "levantine", "lebanese"),
+        "noor": ("noor", "nur", "chatgpt", "chatgpt voice", "ava multilingual"),
+        "noor_warm": ("noor soft", "soft noor", "gentle", "warm noor", "emma multilingual"),
+        "gul": ("gul", "urdu"),
+        "siri_us": ("ava", "siri us", "american siri", "siri"),
+        "siri_au": ("natasha", "australian", "australia", "aussie", "siri au"),
+        "sonia": ("sonia", "british", "uk", "england"),
+        "libby": ("libby", "warm british"),
+        "emily": ("emily", "irish", "ireland"),
+        "clara": ("clara", "canadian", "canada"),
+        "neerja": ("neerja", "indian english", "indian"),
+        "swara": ("swara", "hindi", "hinglish", "desi"),
+        "michelle": ("michelle", "studio", "calm"),
+        "emma_fast": ("emma", "bright"),
+        "aria": ("aria", "cheerful", "energetic"),
+        "jenny": ("jenny", "friendly"),
+        "ana": ("ana", "anna", "cute", "young", "youthful", "kid", "girl"),
+    }
+    for key, words in aliases.items():
+        for w in words:
+            if _re.search(rf"\b{_re.escape(w)}\b", low):
+                return key
+    for key in VOICE_PACKS:
+        if key in low:
+            return key
+    return None
+
+
+def format_live_status(config: LumasConfig, memory_turns: int = 0) -> str:
+    """Build exact live ground-truth snapshot of every active Lumas Mark setting."""
+    vkey, vinfo = get_voice_info_by_id(config.voice)
+    vname = vinfo["label"].split("—")[0].strip() if vinfo else config.voice
+    vlabel = vinfo["label"] if vinfo else config.voice
+    prov = config.get_active_provider()
+    on_ds = [DEFAULT_DATA_SOURCES[k]["name"] for k, on in config.data_sources.items() if on and k in DEFAULT_DATA_SOURCES]
+    off_ds = [DEFAULT_DATA_SOURCES[k]["name"] for k, on in config.data_sources.items() if not on and k in DEFAULT_DATA_SOURCES]
+    custom_ds = [str(c.get("name", "Custom")) for c in (config.custom_data_sources or []) if isinstance(c, dict) and c.get("enabled", True)]
+    all_voices = ", ".join(info["label"].split("—")[0].strip() for info in VOICE_PACKS.values())
+    perms = (
+        f"PC Control={'ON' if config.enable_pc_control else 'OFF'}, "
+        f"Screen OCR={'ON' if config.enable_screen_ocr else 'OFF'}, "
+        f"PowerShell={'ON' if config.enable_shell else 'OFF'}, "
+        f"Files={'ON' if config.enable_file_tools else 'OFF'}, "
+        f"Web/APIs={'ON' if config.enable_web_tools else 'OFF'}, "
+        f"Power Control={'ON' if config.enable_power_control else 'OFF'}, "
+        f"Shazam={'ON' if config.enable_song_recognition else 'OFF'}"
+    )
+    return (
+        f"LIVE RUNTIME STATUS (verified directly from settings right now — NEVER contradict this):\n"
+        f"- App/Model: {APP_NAME} v{APP_VERSION} ({MODEL_NAME}, released {MODEL_RELEASE_DATE}; previous: {PREVIOUS_MODEL_NAME}, {PREVIOUS_MODEL_DATE})\n"
+        f"- Developer: {DEVELOPER_NAME} | User Name: {config.user_name} | Assistant Name: {config.assistant_name}\n"
+        f"- Active Voice RIGHT NOW: {vlabel} [id={config.voice}, key={vkey or 'custom'}, rate={config.voice_rate}, pitch={config.voice_pitch}, phrase_pause={config.phrase_pause_ms}ms, sentence_pause={config.sentence_pause_ms}ms, auto_route_indic={'ON' if config.auto_route_indic_voice else 'OFF'}]\n"
+        f"- All {len(VOICE_PACKS)} Available Voices: {all_voices}\n"
+        f"- Reply Language Lock: {config.reply_language} | Speech Recognition: {config.speech_language}\n"
+        f"- Active AI Provider: {prov.get('name')} ({prov.get('base_url')}) | Primary Model: {prov.get('primary_model')} | Fallbacks: {', '.join(prov.get('fallback_models') or []) or 'none'}\n"
+        f"- Memory: {'ON' if config.keep_memory else 'OFF'} (max {config.max_history_turns} turns, currently holding {memory_turns} turns)\n"
+        f"- Wake Word: {'ON' if config.enable_wake_word else 'OFF'} ({len(config.all_wake_phrases())} phrases) | Barge-In: {'ON' if config.enable_barge_in else 'OFF'} | Pause Tolerance: {config.vad_pause_seconds}s | Mic Sensitivity: {config.vad_sensitivity}\n"
+        f"- Shazam Capture Device: {config.audio_input_device} ({config.music_capture_seconds}s window)\n"
+        f"- Permissions: {perms}\n"
+        f"- Bubble Theme: {BUBBLE_THEMES.get(config.bubble_theme, {}).get('label', config.bubble_theme)} | Auto-Close: {int(config.followup_seconds)}s | Always-on-Top: {'ON' if config.always_on_top else 'OFF'}\n"
+        f"- Enabled Data Sources: {', '.join(on_ds) or 'none'}"
+        + (f" | Custom APIs: {', '.join(custom_ds)}" if custom_ds else "")
+        + (f" | Disabled: {', '.join(off_ds)}" if off_ds else "")
+    )

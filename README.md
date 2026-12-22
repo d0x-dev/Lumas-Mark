@@ -5,8 +5,8 @@
 ## Download Installer (Built via GitHub Actions)
 
 Go to **[Releases](https://github.com/d0x-dev/Lumas-Mark/releases)** or the **Actions** tab to download:
-- `LumasMark-Setup-2.1.0.exe` — Windows x64 Setup Wizard (Start Menu + Desktop shortcut + optional silent Windows startup)
-- `LumasMark-Portable-2.1.0-win64.zip` — Portable build
+- `LumasMark-Setup-2.2.0.exe` — Windows x64 Setup Wizard (Start Menu + Desktop shortcut + optional silent Windows startup)
+- `LumasMark-Portable-2.2.0-win64.zip` — Portable build
 
 ## Features
 

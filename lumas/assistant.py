@@ -33,7 +33,10 @@ from lumas.config import (
     RESOURCE_DIR,
     VOICE_PACKS,
     LumasConfig,
+    format_live_status,
+    get_voice_info_by_id,
     get_wake_responses,
+    resolve_voice_key_from_text,
 )
 from lumas.extra_tools import set_runtime_config
 from lumas.music_recognizer import recognize_song_live
@@ -117,6 +120,7 @@ class LumasSignals(QObject):
     partial_text = pyqtSignal(str)
     voice_preview_update = pyqtSignal(str, str)  # (status_text, card_text)
     song_result = pyqtSignal(str, str)  # (card_text, spoken_text)
+    sync_config_ui = pyqtSignal()
 
 
 class LumasController:
@@ -137,6 +141,8 @@ class LumasController:
             show_ui_callback=self._show_window_after_screenshot,
             on_timer_done=lambda msg: self.signals.timer_alert.emit(msg),
             config=config,
+            on_voice_change=self._tool_set_voice,
+            on_setting_change=self._tool_set_setting,
         )
         self.tts = NeuralTTSEngine(
             config,
@@ -192,6 +198,7 @@ class LumasController:
         self.signals.partial_text.connect(self._on_partial_text)
         self.signals.voice_preview_update.connect(self._on_voice_preview_update)
         self.signals.song_result.connect(self._on_song_result)
+        self.signals.sync_config_ui.connect(self._sync_ui_from_config)
 
         self.window.text_submitted.connect(self.on_command)
         self.window.sleep_requested.connect(self.go_to_standby)
@@ -440,44 +447,61 @@ class LumasController:
             self.window.set_state("speaking", status_text)
             self.window.set_reply_text(card_text)
 
-    def _resolve_voice_key(self, query: str) -> str | None:
-        low = re.sub(r"[^a-z\s]", " ", query.lower()).strip()
-        if not low:
-            return None
-        if low == "next":
-            keys = list(VOICE_PACKS.keys())
-            cur_idx = next((i for i, k in enumerate(keys) if VOICE_PACKS[k]["id"] == self.config.voice), -1)
-            return keys[(cur_idx + 1) % len(keys)]
+    def _sync_ui_from_config(self) -> None:
+        self._apply_live_config()
+        if self.setup_window is not None:
+            self.setup_window.sync_from_config()
 
-        aliases = {
-            "salma": ("salma", "egyptian", "egypt", "arabic"),
-            "noura": ("noura", "noora", "kuwaiti", "arab"),
-            "layla": ("layla", "laila", "levantine", "lebanese"),
-            "noor": ("noor", "nur", "chatgpt", "chatgpt voice", "default", "natural"),
-            "noor_warm": ("noor soft", "soft noor", "gentle", "warm noor", "emma multilingual"),
-            "gul": ("gul", "urdu"),
-            "siri_us": ("ava", "siri us", "american siri", "siri"),
-            "siri_au": ("natasha", "australian", "aussie", "siri au", "au"),
-            "michelle": ("michelle", "calm"),
-            "emma_fast": ("emma", "warm"),
-            "aria": ("aria", "cheerful"),
-            "sonia": ("sonia", "british", "uk", "england"),
-            "libby": ("libby", "warm british"),
-            "emily": ("emily", "irish", "ireland"),
-            "clara": ("clara", "canadian", "canada"),
-            "neerja": ("neerja", "indian english", "indian"),
-            "swara": ("swara", "hindi", "hinglish", "desi"),
-            "jenny": ("jenny", "soft"),
-            "ana": ("ana", "anna", "cute", "young", "youthful", "kid", "girl"),
-        }
-        for key, words in aliases.items():
-            for w in words:
-                if re.search(rf"\b{re.escape(w)}\b", low):
-                    return key
-        for key in VOICE_PACKS:
-            if key in low:
-                return key
-        return None
+    def _tool_set_voice(self, target: str) -> str:
+        key = resolve_voice_key_from_text(target, self.config.voice)
+        if not key:
+            names = ", ".join(v["label"].split("—")[0].strip() for v in VOICE_PACKS.values())
+            return f"Could not find a voice matching '{target}'. Available voices: {names}."
+        info = VOICE_PACKS[key]
+        self.config.voice = info["id"]
+        self.config.voice_rate = info["rate"]
+        self.config.voice_pitch = info["pitch"]
+        self.config.save_settings()
+        log.info("AI tool switched voice to %s (%s)", key, info["id"])
+        self.signals.sync_config_ui.emit()
+        return f"VERIFIED: Switched voice to {info['label']} ({info['id']})."
+
+    def _tool_set_setting(self, key: str, value: str) -> str:
+        k = (key or "").strip().lower()
+        v = (value or "").strip()
+        truthy = v.lower() in {"1", "true", "yes", "on", "enable", "enabled"}
+        if k == "reply_language":
+            self.config.reply_language = v.title()
+        elif k == "speech_language":
+            self.config.speech_language = v
+        elif k == "keep_memory":
+            self.config.keep_memory = truthy
+        elif k == "enable_song_recognition":
+            self.config.enable_song_recognition = truthy
+        elif k == "enable_barge_in":
+            self.config.enable_barge_in = truthy
+        elif k == "enable_wake_word":
+            self.config.enable_wake_word = truthy
+        elif k == "voice_rate":
+            self.config.voice_rate = v
+        elif k == "voice_pitch":
+            self.config.voice_pitch = v
+        elif k == "bubble_theme":
+            self.config.bubble_theme = v if v in BUBBLE_THEMES else "solid_black"
+        elif k == "followup_seconds":
+            self.config.followup_seconds = max(10.0, min(300.0, float(v)))
+        elif k == "vad_pause_seconds":
+            self.config.vad_pause_seconds = max(0.8, min(5.0, float(v)))
+        elif k == "vad_sensitivity" and v.lower() in {"low", "normal", "high", "ultra"}:
+            self.config.vad_sensitivity = v.lower()
+        else:
+            return f"Unknown setting '{key}'."
+        self.config.save_settings()
+        self.signals.sync_config_ui.emit()
+        return f"VERIFIED: Updated {k} to {getattr(self.config, k)}."
+
+    def _resolve_voice_key(self, query: str) -> str | None:
+        return resolve_voice_key_from_text(query, self.config.voice)
 
     def _try_handle_voice_command(self, clean: str) -> bool:
         low = re.sub(r"[?.!,]+$", "", clean.lower()).strip()
@@ -575,19 +599,53 @@ class LumasController:
             self._speak_async(reply, return_to_listening=True)
             return True
 
+        # 1. Live active-voice query ("which voice module you are", "what voice are you using", "current voice")
+        if re.search(
+            r"\b(?:which|what|whose)\s+(?:voice|accent)(?:\s+(?:module|pack|model|id))?\b|\bcurrent\s+voice\b|\bmy\s+voice\s+setting\b",
+            low,
+        ) and not re.search(r"\b(?:change|switch|set|use|pick|choose|select)\b", low):
+            _vkey, vinfo = get_voice_info_by_id(self.config.voice)
+            vname = vinfo["label"].split("—")[0].strip() if vinfo else self.config.voice
+            vdesc = vinfo["label"] if vinfo else self.config.voice
+            reply = (
+                f"I'm currently using {vdesc} ({self.config.voice}) at speed {self.config.voice_rate} "
+                f"and pitch {self.config.voice_pitch}. Say 'change voice' to hear all {len(VOICE_PACKS)} voices, or say 'use' plus any voice name."
+            )
+            self.window.set_reply_text(reply)
+            self._speak_async(reply, return_to_listening=True)
+            return True
+
+        # 1z. Full live help / settings status check ("help", "what can you do", "check status", "my settings")
+        if re.fullmatch(
+            r"(?:help|commands|all commands|list commands|what can you do|show help|help menu|check status|my status|live status|my settings|show settings|current settings|what are my settings)",
+            low,
+        ):
+            _vkey, vinfo = get_voice_info_by_id(self.config.voice)
+            vname = vinfo["label"].split("—")[0].strip() if vinfo else self.config.voice
+            prov = self.config.get_active_provider()
+            on_count = sum(1 for v in self.config.data_sources.values() if v)
+            reply = (
+                f"Here's your live status: I'm {MODEL_NAME}, speaking with {vname} in {self.config.reply_language}, "
+                f"connected to {prov.get('name')} ({prov.get('primary_model')}). "
+                f"Memory is {'on' if self.config.keep_memory else 'off'}, Shazam is {'on' if self.config.enable_song_recognition else 'off'}, "
+                f"PC control is {'on' if self.config.enable_pc_control else 'off'}, and {on_count} backend data APIs are enabled. "
+                f"You can ask me to switch voices, identify playing songs, open or close apps, read your screen, search GitHub or the web silently, check weather or location, run commands, manage files, set timers, or reboot Windows."
+            )
+            self.window.set_reply_text(reply)
+            self._speak_async(reply, return_to_listening=True)
+            return True
+
         # 1a. Capability question about changing voice ("are you able to change your voice?", "can you change voice?")
         if re.search(
             r"\b(?:can\s+you|are\s+you\s+able\s+to|could\s+you|do\s+you\s+have)\s+(?:change|switch|other|different|more)\s+(?:your\s+|the\s+)?voices?\b",
             low,
         ):
             names_list = ", ".join(info["label"].split("—")[0].strip() for info in VOICE_PACKS.values())
-            cur_label = next(
-                (info["label"].split("—")[0].strip() for info in VOICE_PACKS.values() if info["id"] == self.config.voice),
-                "Salma",
-            )
+            _vk, vinfo = get_voice_info_by_id(self.config.voice)
+            cur_label = vinfo["label"].split("—")[0].strip() if vinfo else self.config.voice
             reply = (
                 f"Yes, I can! I'm currently using {cur_label}, and I have {len(VOICE_PACKS)} voices — "
-                f"{names_list}. Say 'change voice' to hear all of them, or say a name like 'use Salma', 'use Noura', or 'use Layla'."
+                f"{names_list}. Say 'change voice' to hear all of them, or say a name like 'use Swara', 'use Sonia', or 'use Noor'."
             )
             self.window.set_reply_text(reply)
             self._speak_async(reply, return_to_listening=True)
@@ -698,6 +756,8 @@ class LumasController:
         self.config.save_settings()
         if voice_key in self._voice_actions:
             self._voice_actions[voice_key].setChecked(True)
+        if self.setup_window is not None:
+            self.setup_window.sync_from_config()
         log.info("Switched voice to %s", info["id"])
 
         self._active = True

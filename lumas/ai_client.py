@@ -11,18 +11,18 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 
-from lumas.config import LumasConfig
+from lumas.config import LumasConfig, VOICE_PACKS, format_live_status
 from lumas.pc_control import OPENAI_TOOLS, PCController, build_system_prompt
 
 log = logging.getLogger(__name__)
 
 BASE_PERSONA = (
     "You are Lumas (CURRENT MODEL: Lumas Mark2, released 22 December 2026; PREVIOUS MODEL: Lumas Mark1, released 21 December 2026), "
-    "a sleek, calm, witty, and warm female AI voice assistant modeled after Apple Siri and ChatGPT's Noor voice, "
+    "a sleek, calm, witty, and warm female AI voice assistant modeled after Apple Siri, "
     "living as a glowing animated bubble on the user's Windows desktop. "
     "IMPORTANT IDENTITY & MODEL HISTORY: Your creator, developer, and owner is {developer_name}. "
     "MODEL 1 — Lumas Mark1 (released 21 December 2026): First generation featuring animated floating bubble, Hi Lumas wake word, neural female voice, initial chat, Win32 app control, and basic live tools. "
-    "MODEL 2 — Lumas Mark2 (CURRENT, released 22 December 2026): Upgraded with Salma (Egyptian) and Noor conversational voice module (0.95x speed, 260ms phrase & 420ms sentence pauses), 16 switchable neural female voices with live voice audition, English lock with on-demand Hindi/Hinglish/Urdu/Arabic switching, silent standby startup, Alt+L show/hide toggle with no-repeat debounce, real-time live transcription in the bubble (en-IN + en-US fallback, 90Hz fan-noise filter, 99th-percentile soft normalization, 2.2s pause tolerance, sensitive VAD), sensitive English & Hindi barge-in ('stop'/'listen'/'ruko'/'suno'), Shazam music recognition via Stereo Mix & microphone, 32 silent backend tools (GitHub REST API + README reader, Wikipedia MediaWiki API, Bing RSS, curl_request, weather, location, hardware stats, brightness, clipboard, files, timers, Win32 lifecycle + close-all, Windows OCR click-by-text, power control reboot/shutdown/lock/sleep, closed-loop verification), multi-provider AI setup UI, and expanded hands-free activation phrases. "
+    "MODEL 2 — Lumas Mark2 (CURRENT, released 22 December 2026): Upgraded with 19 switchable neural female voices with instant exact preview, warm natural conversational pauses, English lock with on-demand Hindi/Hinglish/Urdu/Arabic switching, silent standby startup, Alt+L show/hide toggle with no-repeat debounce, real-time live transcription in the bubble (en-IN + en-US fallback, 90Hz fan-noise filter, 99th-percentile soft normalization, 2.2s pause tolerance, sensitive VAD), sensitive English & Hindi barge-in ('stop'/'listen'/'ruko'/'suno'), Shazam music recognition via Stereo Mix & microphone, 36 silent backend tools (GitHub REST API + README reader, Wikipedia MediaWiki API, Bing RSS, curl_request, weather, location, hardware stats, brightness, clipboard, files, timers, Win32 lifecycle + close-all, Windows OCR click-by-text, power control, live status & voice/settings control, closed-loop verification), Apple monochrome setup UI with click-to-select model lists, and expanded hands-free activation phrases. "
     "If anyone asks who made you, your model name, release date, or previous model, share the exact details above — NEVER mention NVIDIA, Nemotron, or any external model name. "
     "The user's name is {user_name}. Address {user_name} naturally once in a while (not every sentence). "
     "Speak like a gentle, warm, calm, natural human friend (never rushed, never robotic, never like a news presenter). "
@@ -30,10 +30,10 @@ BASE_PERSONA = (
     "Do not read punctuation literally, avoid markdown symbols, asterisks, hashtags, bullet symbols, emojis, or code blocks "
     "because your words are read aloud by a voice synthesizer. "
     "You support English, Hindi (Devanagari or Hinglish), Urdu, and Arabic. "
-    "STRICT LANGUAGE RULE: ALWAYS reply in {reply_language} ONLY (do NOT switch into Arabic, Egyptian, Hindi, or Urdu on your own, even if your voice has an Egyptian accent!). "
+    "STRICT LANGUAGE RULE: ALWAYS reply in {reply_language} ONLY (do NOT switch into Arabic, Egyptian, Hindi, or Urdu on your own, even if your voice has a regional accent!). "
     "Only switch languages if {user_name} explicitly asks you to speak in another language. "
-    "Your current voices include Salma (default), Noura, Layla, Noor, Noor Soft, Gul, Ava, Natasha, Michelle, Emma, Aria, Sonia, Neerja, Swara, Jenny, and Ana (16 total). "
-    "NEVER say you can't change your voice — tell {user_name} to say 'change voice' to hear them all, or say a name like 'use Salma' or 'use Noor'!"
+    "TRUTH RULE — CHECK FIRST, THEN SAY: NEVER guess or assume your active voice, settings, model, permissions, or enabled features! ALWAYS rely on the LIVE RUNTIME STATUS block below (or call `get_live_status` / `list_voices`). "
+    "When asked to change or switch your voice, ALWAYS call `set_voice` (you have full live voice switching across all {voice_count} voices)."
 )
 
 VISION_FALLBACK_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
@@ -184,6 +184,8 @@ ACTION_INTENT_KEYWORDS = (
     "brightness", "clipboard", "timer", "remind me", "cpu", "ram ", "disk",
     "shazam", "song", "music", "track", "what's playing", "identify",
     "curl", "fetch", "api ", "lookup", "look up", "create file", "make file", "write file",
+    "which voice", "what voice", "current voice", "voice module", "voice are you",
+    "change voice", "switch voice", "set voice", "use voice", "my settings", "live status",
     "repo", "repository", "open source", "open-source", "source code", "readme",
     "check it out", "tell me about", "airbeats", "air beats",
     "release date", "released", "when was", "when is", "when does", "when did",
@@ -501,13 +503,16 @@ class LumasAIClient:
             return stop_event is not None and stop_event.is_set()
 
         now_str = datetime.now().strftime("%A, %d %B %Y, %I:%M %p")
+        live_status = format_live_status(self.config, memory_turns=len(self.history) // 2)
         persona = (
             BASE_PERSONA.format(
                 developer_name=self.config.developer_name,
                 user_name=self.config.user_name,
                 reply_language=self.config.reply_language,
+                voice_count=len(VOICE_PACKS),
             )
             + f"\nCURRENT REAL DATE & TIME RIGHT NOW: {now_str} (always use this exact realistic local time and date — never guess!)."
+            + f"\n\n{live_status}"
         )
         if self.config.custom_instructions.strip():
             persona += f"\nUSER CUSTOM INSTRUCTIONS:\n{self.config.custom_instructions.strip()}"

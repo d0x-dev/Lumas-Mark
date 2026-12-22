@@ -74,17 +74,17 @@ log = logging.getLogger(__name__)
 # Pure Apple Monochrome Design Tokens (ONLY Black, White, and Silver)
 PALETTE = {
     "black": "#000000",
-    "header": "#0e0e10",
-    "rail": "#0e0e10",
+    "header": "#0c0c0e",
+    "rail": "#0c0c0e",
     "surface": "#000000",
-    "card": "#161618",
+    "card": "#141416",
     "elevated": "#1c1c1e",
     "selected": "#242426",
     "control": "#1c1c1e",
     "hover": "#2c2c2e",
-    "edge": "#2c2c2e",
+    "edge": "#262629",
     "edge_strong": "#3a3a3c",
-    "line": "#242426",
+    "line": "#222225",
     "white": "#ffffff",
     "text": "#f5f5f7",
     "secondary": "#d1d1d6",
@@ -96,17 +96,19 @@ PALETTE = {
 }
 
 APPLE_QSS = f"""
+/* Keep generic containers 100% transparent so NO ugly shade boxes appear inside cards! */
 QWidget {{
-    background: {PALETTE['surface']};
+    background: transparent;
     color: {PALETTE['text']};
     font-family: 'Segoe UI Variable', 'SF Pro Display', 'Segoe UI', sans-serif;
     font-size: 13px;
 }}
-QDialog, QMainWindow {{
+QDialog, QMainWindow, QWidget#RootShell, QWidget#PageSurface {{
     background: {PALETTE['surface']};
 }}
 QLabel {{
     background: transparent;
+    border: none;
 }}
 QFrame#HeaderBar {{
     background: {PALETTE['header']};
@@ -129,22 +131,25 @@ QFrame#RowDivider {{
     background: {PALETTE['line']};
     max-height: 1px;
     min-height: 1px;
+    border: none;
 }}
 QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     background: {PALETTE['elevated']};
     color: {PALETTE['text']};
     border: 1px solid {PALETTE['edge_strong']};
     border-radius: 9px;
-    padding: 7px 11px;
+    padding: 7px 12px;
+    min-height: 20px;
     selection-background-color: {PALETTE['white']};
     selection-color: {PALETTE['ink_dark']};
 }}
 QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
     border: 1px solid {PALETTE['silver']};
-    background: #202022;
+    background: #222224;
 }}
 QComboBox::drop-down {{
     border: none;
+    background: transparent;
     width: 26px;
 }}
 QComboBox::down-arrow {{
@@ -160,7 +165,7 @@ QComboBox QAbstractItemView {{
     color: {PALETTE['text']};
     border: 1px solid {PALETTE['edge_strong']};
     border-radius: 10px;
-    padding: 4px;
+    padding: 5px;
     outline: 0;
     selection-background-color: #2c2c2e;
     selection-color: {PALETTE['white']};
@@ -174,10 +179,44 @@ QComboBox QAbstractItemView::item:hover {{
     background: #242426;
     color: {PALETTE['white']};
 }}
-QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{
+QSpinBox, QDoubleSpinBox {{
+    padding-right: 28px;
+}}
+QSpinBox::up-button, QDoubleSpinBox::up-button {{
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 24px;
     background: transparent;
     border: none;
-    width: 18px;
+    border-left: 1px solid {PALETTE['edge']};
+    border-top-right-radius: 8px;
+}}
+QSpinBox::down-button, QDoubleSpinBox::down-button {{
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 24px;
+    background: transparent;
+    border: none;
+    border-left: 1px solid {PALETTE['edge']};
+    border-bottom-right-radius: 8px;
+}}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover,
+QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {{
+    background: #2c2c2e;
+}}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+    width: 0px;
+    height: 0px;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-bottom: 4px solid {PALETTE['silver']};
+}}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+    width: 0px;
+    height: 0px;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 4px solid {PALETTE['silver']};
 }}
 QPushButton {{
     background: {PALETTE['control']};
@@ -463,25 +502,26 @@ def _make_card() -> tuple[QFrame, QVBoxLayout]:
     frame = QFrame()
     frame.setObjectName("Card")
     lay = QVBoxLayout(frame)
-    lay.setContentsMargins(18, 14, 18, 14)
+    lay.setContentsMargins(22, 16, 22, 16)
     lay.setSpacing(10)
     return frame, lay
 
 
 def _make_setting_row(title: str, description: str, control: QWidget) -> QWidget:
     row = QWidget()
+    row.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
     lay = QHBoxLayout(row)
-    lay.setContentsMargins(2, 5, 2, 5)
-    lay.setSpacing(20)
+    lay.setContentsMargins(2, 10, 2, 10)
+    lay.setSpacing(24)
     copy_box = QVBoxLayout()
-    copy_box.setSpacing(2)
+    copy_box.setSpacing(3)
     t_lbl = QLabel(title)
     t_lbl.setStyleSheet(f"font-size: 13.5px; font-weight: 600; color: {PALETTE['text']};")
     copy_box.addWidget(t_lbl)
     if description:
         d_lbl = QLabel(description)
         d_lbl.setWordWrap(True)
-        d_lbl.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']};")
+        d_lbl.setStyleSheet(f"font-size: 12px; color: {PALETTE['muted']}; line-height: 1.4;")
         copy_box.addWidget(d_lbl)
     lay.addLayout(copy_box, 1)
     lay.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -490,11 +530,12 @@ def _make_setting_row(title: str, description: str, control: QWidget) -> QWidget
 
 def _section_heading(title: str, subtitle: str) -> QWidget:
     w = QWidget()
+    w.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
     lay = QVBoxLayout(w)
-    lay.setContentsMargins(0, 0, 0, 10)
-    lay.setSpacing(3)
+    lay.setContentsMargins(0, 0, 0, 14)
+    lay.setSpacing(4)
     h = QLabel(title)
-    h.setStyleSheet(f"font-size: 22px; font-weight: 650; color: {PALETTE['white']}; letter-spacing: -0.3px;")
+    h.setStyleSheet(f"font-size: 24px; font-weight: 650; color: {PALETTE['white']}; letter-spacing: -0.4px;")
     s = QLabel(subtitle)
     s.setWordWrap(True)
     s.setStyleSheet(f"font-size: 13px; color: {PALETTE['muted']};")
@@ -504,6 +545,7 @@ def _section_heading(title: str, subtitle: str) -> QWidget:
 
 
 def _wrap_scroll(inner: QWidget) -> QScrollArea:
+    inner.setObjectName("PageSurface")
     sc = QScrollArea()
     sc.setWidgetResizable(True)
     sc.setFrameShape(QFrame.Shape.NoFrame)
@@ -557,6 +599,7 @@ class ProviderEditorDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(("Add Custom Provider" if is_new else f"Configure {provider.get('name', 'Provider')}") + f" — {APP_NAME}")
         self.setWindowIcon(_load_app_icon())
+        self.setObjectName("RootShell")
         self.setMinimumSize(620, 580)
         self.setStyleSheet(APPLE_QSS)
         self.provider = copy.deepcopy(provider)
@@ -782,6 +825,7 @@ class CustomSourceDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"Custom Data Source API — {APP_NAME}")
         self.setWindowIcon(_load_app_icon())
+        self.setObjectName("RootShell")
         self.setMinimumWidth(520)
         self.setStyleSheet(APPLE_QSS)
         self.source = copy.deepcopy(source) if source else {"name": "", "endpoint": "", "api_key": "", "enabled": True}
@@ -849,6 +893,7 @@ class OnboardingDialog(QDialog):
         self.tts = tts
         self.setWindowTitle(f"Welcome to {APP_NAME}")
         self.setWindowIcon(_load_app_icon())
+        self.setObjectName("RootShell")
         self.setMinimumSize(720, 620)
         self.setStyleSheet(APPLE_QSS)
         self._sigs = _AsyncSignals()
@@ -1312,8 +1357,9 @@ class LumasMarkSetupWindow(QWidget):
         self._is_autostart_fn = is_autostart_fn or (lambda: False)
         self.setWindowTitle(f"{APP_NAME} — Setup & Settings")
         self.setWindowIcon(_load_app_icon())
-        self.resize(1120, 740)
-        self.setMinimumSize(900, 620)
+        self.setObjectName("RootShell")
+        self.resize(1140, 760)
+        self.setMinimumSize(920, 640)
         self.setStyleSheet(APPLE_QSS)
 
         self._sigs = _AsyncSignals()
@@ -1336,6 +1382,37 @@ class LumasMarkSetupWindow(QWidget):
 
         self._build_shell()
         self._select_page("overview")
+
+    def sync_from_config(self) -> None:
+        """Keep open Settings window controls synced whenever voice/settings change by voice command."""
+        if hasattr(self, "voice_combo"):
+            self.voice_combo.blockSignals(True)
+            for i in range(self.voice_combo.count()):
+                k = self.voice_combo.itemData(i)
+                if k in VOICE_PACKS and VOICE_PACKS[k]["id"] == self.config.voice:
+                    self.voice_combo.setCurrentIndex(i)
+                    break
+            self.voice_combo.blockSignals(False)
+        if hasattr(self, "v_rate_slider"):
+            rv = self._parse_signed_int(self.config.voice_rate, -5)
+            self.v_rate_slider.setValue(rv)
+            self.v_rate_lbl.setText(f"{rv:+d}%")
+        if hasattr(self, "v_pitch_slider"):
+            pv = self._parse_signed_int(self.config.voice_pitch, 0)
+            self.v_pitch_slider.setValue(pv)
+            self.v_pitch_lbl.setText(f"{pv:+d}Hz")
+        if hasattr(self, "prof_reply_lang"):
+            self.prof_reply_lang.setCurrentText(self.config.reply_language)
+        if hasattr(self, "mem_keep_sw"):
+            self.mem_keep_sw.setChecked(self.config.keep_memory)
+        if hasattr(self, "mus_enable_sw"):
+            self.mus_enable_sw.setChecked(self.config.enable_song_recognition)
+        if hasattr(self, "lis_barge_sw"):
+            self.lis_barge_sw.setChecked(self.config.enable_barge_in)
+        if hasattr(self, "lis_wake_sw"):
+            self.lis_wake_sw.setChecked(self.config.enable_wake_word)
+        if hasattr(self, "ov_cards"):
+            self._refresh_overview_cards()
 
     def _build_shell(self) -> None:
         root = QVBoxLayout(self)
@@ -1407,6 +1484,8 @@ class LumasMarkSetupWindow(QWidget):
         rl.addStretch(1)
 
         rail_scroll = _wrap_scroll(nav_inner)
+        nav_inner.setObjectName("NavInner")
+        nav_inner.setStyleSheet("background: transparent;")
         rail_outer.addWidget(rail_scroll, 1)
 
         rail_footer = QFrame()
@@ -1494,7 +1573,7 @@ class LumasMarkSetupWindow(QWidget):
     def _build_overview_page(self) -> QWidget:
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(32, 26, 32, 28)
+        lay.setContentsMargins(36, 28, 36, 32)
         lay.setSpacing(16)
         lay.addWidget(_section_heading("Overview", f"Local-first Windows voice assistant, built by {DEVELOPER_NAME}."))
 
@@ -1576,8 +1655,8 @@ class LumasMarkSetupWindow(QWidget):
     def _build_profile_page(self) -> QWidget:
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(32, 26, 32, 28)
-        lay.setSpacing(14)
+        lay.setContentsMargins(36, 28, 36, 32)
+        lay.setSpacing(16)
         lay.addWidget(_section_heading("Profile & Identity", "Configure your name, assistant name, and language lock."))
 
         card, cl = _make_card()
@@ -1607,8 +1686,8 @@ class LumasMarkSetupWindow(QWidget):
     def _build_general_page(self) -> QWidget:
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(32, 26, 32, 28)
-        lay.setSpacing(14)
+        lay.setContentsMargins(36, 28, 36, 32)
+        lay.setSpacing(16)
         lay.addWidget(_section_heading("General & Bubble", "Startup behavior, auto-close timeout, and bubble appearance."))
 
         card, cl = _make_card()
@@ -1662,8 +1741,8 @@ class LumasMarkSetupWindow(QWidget):
     def _build_providers_page(self) -> QWidget:
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(32, 26, 32, 28)
-        lay.setSpacing(14)
+        lay.setContentsMargins(36, 28, 36, 32)
+        lay.setSpacing(16)
         lay.addWidget(_section_heading("AI Providers", "Connect cloud APIs or local OpenAI-compatible servers. Click Configure to edit Base URL, key & model list."))
 
         top = QHBoxLayout()
@@ -1797,8 +1876,8 @@ class LumasMarkSetupWindow(QWidget):
     def _build_models_page(self) -> QWidget:
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(32, 26, 32, 28)
-        lay.setSpacing(14)
+        lay.setContentsMargins(36, 28, 36, 32)
+        lay.setSpacing(16)
         lay.addWidget(_section_heading("Models", "All available models load directly into the list — click any model to select without typing."))
 
         card, cl = _make_card()
@@ -1955,8 +2034,8 @@ class LumasMarkSetupWindow(QWidget):
     def _build_memory_page(self) -> QWidget:
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(32, 26, 32, 28)
-        lay.setSpacing(14)
+        lay.setContentsMargins(36, 28, 36, 32)
+        lay.setSpacing(16)
         lay.addWidget(_section_heading("Context & Memory", "Control conversation memory retention and custom assistant instructions."))
 
         card, cl = _make_card()
@@ -1994,8 +2073,8 @@ class LumasMarkSetupWindow(QWidget):
     def _build_voice_page(self) -> QWidget:
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(32, 26, 32, 28)
-        lay.setSpacing(14)
+        lay.setContentsMargins(36, 28, 36, 32)
+        lay.setSpacing(16)
         lay.addWidget(_section_heading("Voice & Live Preview", "All 19 neural female voices across accents — exact voice preview with instant cancellation."))
 
         card, cl = _make_card()
@@ -2158,8 +2237,8 @@ class LumasMarkSetupWindow(QWidget):
     def _build_listening_page(self) -> QWidget:
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(32, 26, 32, 28)
-        lay.setSpacing(14)
+        lay.setContentsMargins(36, 28, 36, 32)
+        lay.setSpacing(16)
         lay.addWidget(_section_heading("Wake Words & Listening", "Hands-free activation, live transcription accuracy, and barge-in sensitivity."))
 
         card, cl = _make_card()
@@ -2221,8 +2300,8 @@ class LumasMarkSetupWindow(QWidget):
     def _build_music_page(self) -> QWidget:
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(32, 26, 32, 28)
-        lay.setSpacing(14)
+        lay.setContentsMargins(36, 28, 36, 32)
+        lay.setSpacing(16)
         lay.addWidget(_section_heading("Music Recognition (Shazam)", "Identify any playing song from Stereo Mix system audio or your microphone."))
 
         card, cl = _make_card()
@@ -2264,8 +2343,8 @@ class LumasMarkSetupWindow(QWidget):
     def _build_datasources_page(self) -> QWidget:
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(32, 26, 32, 28)
-        lay.setSpacing(14)
+        lay.setContentsMargins(36, 28, 36, 32)
+        lay.setSpacing(16)
         lay.addWidget(_section_heading("Data Sources & APIs", "Pre-added silent backend APIs used for live facts, repos, weather & search without opening Chrome."))
 
         built_card, bcl = _make_card()
@@ -2373,8 +2452,8 @@ class LumasMarkSetupWindow(QWidget):
     def _build_tools_page(self) -> QWidget:
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(32, 26, 32, 28)
-        lay.setSpacing(14)
+        lay.setContentsMargins(36, 28, 36, 32)
+        lay.setSpacing(16)
         lay.addWidget(_section_heading("PC Control & Tools", "Enable or restrict what actions Lumas Mark can perform on Windows."))
 
         card, cl = _make_card()
@@ -2403,8 +2482,8 @@ class LumasMarkSetupWindow(QWidget):
     def _build_permissions_page(self) -> QWidget:
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(32, 26, 32, 28)
-        lay.setSpacing(14)
+        lay.setContentsMargins(36, 28, 36, 32)
+        lay.setSpacing(16)
         lay.addWidget(_section_heading("Permissions Center", "Check live microphone, system audio, privacy, hotkey & network permissions."))
 
         card, cl = _make_card()
@@ -2522,8 +2601,8 @@ class LumasMarkSetupWindow(QWidget):
     def _build_about_page(self) -> QWidget:
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(32, 26, 32, 28)
-        lay.setSpacing(14)
+        lay.setContentsMargins(36, 28, 36, 32)
+        lay.setSpacing(16)
         lay.addWidget(_section_heading("About & Model History", f"{APP_NAME} v{APP_VERSION} · Created by {DEVELOPER_NAME}."))
 
         card, cl = _make_card()
@@ -2531,12 +2610,13 @@ class LumasMarkSetupWindow(QWidget):
         m2.setStyleSheet(f"font-size: 15px; color: {PALETTE['white']};")
         cl.addWidget(m2)
         m2d = QLabel(
-            "• Apple-styled monochrome Black, White & Silver interface with animated pill toggles\n"
+            "• Pure Apple-styled monochrome Black, White & Silver interface with animated pill toggles\n"
+            "• Live status & tool verification (checks active voice, provider, model & settings before speaking)\n"
             "• Low-latency warm-loop neural TTS with instant cancellation & exact voice preview (19 voices)\n"
-            "• Auto-loading clickable model lists across Onboarding, Provider Editor & Models page\n"
+            "• Auto-loading click-to-select model lists across Onboarding, Provider Editor & Models page\n"
             "• English lock with on-demand Hindi / Hinglish / Urdu / Arabic switching\n"
             "• Real-time partial transcription, sensitive English/Hindi barge-in & Shazam song recognition\n"
-            "• 32 silent backend tools (GitHub REST API + README, Wikipedia, Bing RSS, Weather, Location, OCR, Win32)"
+            "• 36 silent backend tools (GitHub REST API + README, Wikipedia, Bing RSS, Weather, OCR, Win32, Live Voice/Settings)"
         )
         m2d.setWordWrap(True)
         m2d.setStyleSheet(f"font-size: 12.5px; color: {PALETTE['secondary']}; line-height: 1.55;")

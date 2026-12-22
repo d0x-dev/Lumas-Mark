@@ -927,6 +927,8 @@ def build_system_prompt(persona: str) -> str:
         "- EVERY action is automatically verified against live Windows state. NEVER stop or claim 'done' until the tool observation explicitly shows VERIFIED=TRUE!\n"
         "- If VERIFIED=FALSE, DO NOT STOP and DO NOT lie to the user. Immediately inspect what happened (e.g. call list_windows or see_screen) and try a different approach (e.g. focus_window, click_text, click with adjusted coords, or run_shell) until the real goal is confirmed complete.\n"
         "- BACKEND TOOLS FIRST (NO BROWSER UNLESS ASKED!): Whenever the user asks to find info, research, look up facts/news/prices/scores/APIs, read a URL, check a GitHub repo/open-source app, or create/edit/find files, ALWAYS use your silent backend tools (`github_search`, `web_lookup`, `curl_request`, `file_tool`, `run_shell`) — NEVER pop open Chrome/browser unless the user explicitly says 'open in Chrome', 'open browser', 'open website', or 'open YouTube'!\n"
+        "- CHECK FIRST, THEN SAY (NO GUESSING): Whenever the user asks which voice you are using, your current settings, permissions, enabled data sources, provider/model, or what you can do, ALWAYS check the LIVE RUNTIME STATUS block or call `get_live_status` / `list_voices` FIRST! Never assume Salma or any default from memory.\n"
+        "- VOICE & SETTINGS CONTROL: Whenever the user asks to switch/change/set your voice (even naturally like 'sound British' or 'switch to Swara'), call `set_voice` immediately — never say you can't change your voice! For language/memory/Shazam/speed changes, call `set_setting`.\n"
         "- GITHUB / OPEN-SOURCE RULE: For ANY question about a GitHub repository, open-source app, library, or project (even if speech-to-text split the name like 'Air Beats' instead of 'AirBeats'), ALWAYS call `github_search` first to fetch real repo stats, language, latest release, and README details! Never give up without calling `github_search`.\n"
         "- LIVE FACT RULE: The current year is 2026 — your built-in memory is OUTDATED for 2025–2026 movies, release dates, news, prices, events, and tech! ALWAYS call `web_lookup` before answering ANY release date, news, event, or correction ('I said ...'), fix obvious speech-to-text typos (e.g. 'boomsday'/'stones day' -> 'Doomsday'), and answer STRICTLY from the returned live results.\n"
         "- For opening websites visually ONLY when explicitly requested by the user, use `open_url` (passing `urls: [...]` for multiple tabs). NEVER click the screen and type URLs into random windows!\n"
@@ -948,11 +950,15 @@ class PCController:
         show_ui_callback: Optional[Callable[[], None]] = None,
         on_timer_done: Optional[Callable[[str], None]] = None,
         config: Any = None,
+        on_voice_change: Optional[Callable[[str], str]] = None,
+        on_setting_change: Optional[Callable[[str, str], str]] = None,
     ) -> None:
         self._hide_ui = hide_ui_callback
         self._show_ui = show_ui_callback
         self._on_timer_done = on_timer_done
         self.config = config
+        self._on_voice_change = on_voice_change
+        self._on_setting_change = on_setting_change
 
     def _run_with_hidden_ui(self, fn: Callable[[], Any]) -> Any:
         if self._hide_ui:
@@ -1012,6 +1018,7 @@ class PCController:
             "see_screen", "list_windows", "system_info",
             "get_location", "get_weather", "get_system_stats", "web_lookup",
             "github_search", "curl_request", "identify_song",
+            "get_live_status", "list_voices", "set_voice", "set_setting",
         }:
             return True, "Live info read."
 
@@ -1215,6 +1222,10 @@ class PCController:
             "file_tool": f"File: {args.get('action', '')} {args.get('path', '')}...",
             "set_timer": f"Setting {args.get('label', 'timer')}...",
             "identify_song": "Listening to the song (Shazam)...",
+            "get_live_status": "Checking live settings...",
+            "list_voices": "Listing available voices...",
+            "set_voice": f"Switching voice to {args.get('voice', '')}...",
+            "set_setting": f"Updating {args.get('key', 'setting')}...",
         }
         return labels.get(action, f"Running {action}...")
 
@@ -1424,6 +1435,47 @@ class PCController:
                 dur = float(getattr(self.config, "music_capture_seconds", 5.5)) if self.config else 5.5
                 res = recognize_song_live(device_preference=pref, first_duration_s=dur)
                 return res.format_card(), None
+
+            if act == "get_live_status":
+                from lumas.config import format_live_status
+                if self.config is None:
+                    return "Config not attached.", None
+                return format_live_status(self.config), None
+
+            if act == "list_voices":
+                from lumas.config import VOICE_PACKS, get_voice_info_by_id
+                cur_id = str(getattr(self.config, "voice", "")) if self.config else ""
+                _ck, ci = get_voice_info_by_id(cur_id)
+                cur_name = ci["label"].split("—")[0].strip() if ci else cur_id
+                lines = [f"CURRENTLY ACTIVE VOICE: {cur_name} ({cur_id})", f"ALL {len(VOICE_PACKS)} AVAILABLE VOICES:"]
+                for k, info in VOICE_PACKS.items():
+                    mark = " [ACTIVE]" if info["id"] == cur_id else ""
+                    lines.append(f"- {k}: {info['label']}{mark}")
+                return "\n".join(lines), None
+
+            if act == "set_voice":
+                target = str(args.get("voice", "")).strip()
+                if not target:
+                    return "No voice name provided.", None
+                if self._on_voice_change is not None:
+                    return self._on_voice_change(target), None
+                from lumas.config import VOICE_PACKS, resolve_voice_key_from_text
+                key = resolve_voice_key_from_text(target, getattr(self.config, "voice", ""))
+                if not key or self.config is None:
+                    return f"Could not find a voice matching '{target}'.", None
+                info = VOICE_PACKS[key]
+                self.config.voice = info["id"]
+                self.config.voice_rate = info["rate"]
+                self.config.voice_pitch = info["pitch"]
+                self.config.save_settings()
+                return f"Switched voice to {info['label']} ({info['id']}).", None
+
+            if act == "set_setting":
+                k = str(args.get("key", "")).strip()
+                v = str(args.get("value", "")).strip()
+                if self._on_setting_change is not None:
+                    return self._on_setting_change(k, v), None
+                return "Settings handler not attached.", None
 
             if act == "run_shell":
                 return self._run_shell(str(args.get("command", ""))), None
