@@ -13,7 +13,7 @@ on:
       version:
         description: "Release version tag (used when create_release is true)"
         type: string
-        default: "2.6.0"
+        default: "2.7.0"
 
 permissions:
   contents: write
@@ -22,7 +22,7 @@ jobs:
   build-windows:
     runs-on: windows-latest
     env:
-      APP_VERSION: ${{ inputs.version || '2.6.0' }}
+      APP_VERSION: ${{ inputs.version || '2.7.0' }}
 
     steps:
       - name: Checkout repository
@@ -44,7 +44,7 @@ jobs:
         shell: pwsh
         run: |
           python -m lumas.icon_gen
-          python -m py_compile main.py lumas\config.py lumas\ai_client.py lumas\extra_tools.py lumas\pc_control.py lumas\tts_engine.py lumas\voice_listener.py lumas\music_recognizer.py lumas\bubble_window.py lumas\setup_window.py lumas\assistant.py lumas\icon_gen.py
+          python -m py_compile main.py lumas\config.py lumas\ai_client.py lumas\extra_tools.py lumas\pc_control.py lumas\tts_engine.py lumas\voice_listener.py lumas\music_recognizer.py lumas\bubble_window.py lumas\setup_window.py lumas\assistant.py lumas\icon_gen.py lumas\chat_memory.py
           $env:QT_QPA_PLATFORM = "offscreen"
           @'
           import asyncio, hashlib, edge_tts

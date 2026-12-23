@@ -11,6 +11,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 
+from lumas.chat_memory import get_chat_memory
 from lumas.config import LumasConfig, VOICE_PACKS, format_live_status
 from lumas.pc_control import OPENAI_TOOLS, PCController, build_system_prompt
 
@@ -23,7 +24,7 @@ BASE_PERSONA = (
 )
 
 VISION_FALLBACK_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
-MAX_TOOL_STEPS = 10
+MAX_TOOL_STEPS = 14
 
 MUTATING_TOOLS = {
     "open_app",
@@ -363,6 +364,9 @@ class LumasAIClient:
         self.config = config
         self.config.sync_from_active_provider()
         self.history: List[Dict[str, str]] = []
+        self.chat_memory = get_chat_memory()
+        self.chat_actions: List[str] = []
+        self._chat_session_id: str = ""
         self._model_cooldowns: Dict[str, float] = {}
         self._vision_image_cooldown_until: float = 0.0
         self._last_github_repo: str = ""
@@ -390,7 +394,85 @@ class LumasAIClient:
             pass
 
     def clear_history(self) -> None:
+        """Reset the active chat context without deleting saved older chats."""
         self.history.clear()
+        self.chat_actions.clear()
+        self._last_github_repo = ""
+        self.chat_memory.discard_current()
+        self._chat_session_id = self.chat_memory.start_session()
+
+    def start_new_chat(self) -> str:
+        """Save the old chat in memory and open a fresh chat session."""
+        self.chat_memory.end_session()
+        self.history.clear()
+        self.chat_actions.clear()
+        self._last_github_repo = ""
+        self._chat_session_id = self.chat_memory.start_session()
+        log.info(
+            "New chat started (id=%s); saved chats in memory: %d",
+            self._chat_session_id,
+            self.chat_memory.saved_count(),
+        )
+        return self._chat_session_id
+
+    def end_chat(self) -> None:
+        """Finish and save the active chat (called on standby / shutdown)."""
+        try:
+            self.chat_memory.end_session()
+        except Exception as exc:
+            log.warning("Could not save active chat: %s", exc)
+        self._chat_session_id = ""
+
+    @staticmethod
+    def _format_action(
+        fn_name: str,
+        fn_args: Dict[str, Any],
+        obs: str,
+        verified: Optional[bool],
+    ) -> str:
+        stamp = datetime.now().strftime("%H:%M")
+        try:
+            args_short = json.dumps(fn_args or {}, ensure_ascii=False, default=str)[:110]
+        except Exception:
+            args_short = str(fn_args)[:110]
+        status = ""
+        if verified is True:
+            status = "VERIFIED: "
+        elif verified is False:
+            status = "FAILED: "
+        obs_short = " ".join(str(obs or "").split())[:170]
+        return f"[{stamp}] {fn_name}({args_short}) -> {status}{obs_short}".strip()
+
+    def _note_action(
+        self,
+        turn_actions: List[str],
+        fn_name: str,
+        fn_args: Dict[str, Any],
+        obs: str,
+        verified: Optional[bool],
+    ) -> None:
+        try:
+            entry = self._format_action(fn_name, fn_args, obs, verified)
+        except Exception:
+            return
+        if not entry:
+            return
+        self.chat_actions.append(entry)
+        if len(self.chat_actions) > 40:
+            self.chat_actions = self.chat_actions[-40:]
+        turn_actions.append(entry)
+
+    def _remember_turn(self, prompt: str, reply: str, actions: Optional[List[str]] = None) -> None:
+        """Store a finished turn in the live history and in saved chat memory."""
+        if self.config.keep_memory:
+            self.history.append({"role": "user", "content": prompt})
+            self.history.append({"role": "assistant", "content": reply})
+            if len(self.history) > self.config.max_history_turns * 2:
+                self.history = self.history[-(self.config.max_history_turns * 2) :]
+        try:
+            self.chat_memory.add_turn(prompt, reply, actions)
+        except Exception as exc:
+            log.warning("Could not save chat turn: %s", exc)
 
     def short_model_label(self, model_id: str | None = None) -> str:
         name = (model_id or self.active_model).split("/")[-1]
@@ -545,6 +627,10 @@ class LumasAIClient:
         if not prompt:
             return "I didn't catch that. Could you say it again?", self.active_model
 
+        if self.chat_memory.current is None:
+            self._chat_session_id = self.chat_memory.start_session()
+        turn_actions: List[str] = []
+
         def _cancelled() -> bool:
             return stop_event is not None and stop_event.is_set()
 
@@ -563,6 +649,21 @@ class LumasAIClient:
             persona += f"\nLAST_REPO: {self._last_github_repo}"
         if self.config.custom_instructions.strip():
             persona += f"\nUSER CUSTOM INSTRUCTIONS:\n{self.config.custom_instructions.strip()}"
+        if self.chat_actions:
+            persona += (
+                "\nACTIONS ALREADY DONE IN THIS CHAT (real tool results — do NOT repeat them or claim they were not done):\n"
+                + "\n".join(self.chat_actions[-25:])
+            )
+        if not self.history and self.config.keep_memory:
+            try:
+                prev_chats = self.chat_memory.recent_summary()
+            except Exception:
+                prev_chats = ""
+            if prev_chats:
+                persona += (
+                    "\nPREVIOUS SAVED CHATS (older voice chats in memory; recall them if the user asks):\n"
+                    + prev_chats
+                )
         system_prompt = build_system_prompt(persona) if pc is not None else persona
         hist = self.history[-(self.config.max_history_turns * 2) :] if self.config.keep_memory else []
         messages: List[Dict[str, Any]] = [
@@ -582,6 +683,7 @@ class LumasAIClient:
             low = prompt.lower()
             if any(k in low for k in ("battery", "what time", "current time", "date today", "today's date")):
                 obs, _ = pc.execute("system_info", {})
+                self._note_action(turn_actions, "system_info", {}, obs, None)
                 tools_executed_this_turn += 1
                 screen_already_captured = True
                 messages.append(
@@ -601,6 +703,7 @@ class LumasAIClient:
                 if on_action:
                     on_action(pc.describe_action("get_weather", {"city": city_arg}))
                 obs, _ = pc.execute("get_weather", {"city": city_arg})
+                self._note_action(turn_actions, "get_weather", {"city": city_arg}, obs, None)
                 tools_executed_this_turn += 1
                 screen_already_captured = True
                 messages.append(
@@ -613,6 +716,7 @@ class LumasAIClient:
                 if on_action:
                     on_action(pc.describe_action("get_location", {}))
                 obs, _ = pc.execute("get_location", {})
+                self._note_action(turn_actions, "get_location", {}, obs, None)
                 tools_executed_this_turn += 1
                 screen_already_captured = True
                 messages.append(
@@ -625,6 +729,7 @@ class LumasAIClient:
                 if on_action:
                     on_action(pc.describe_action("get_system_stats", {}))
                 obs, _ = pc.execute("get_system_stats", {})
+                self._note_action(turn_actions, "get_system_stats", {}, obs, None)
                 tools_executed_this_turn += 1
                 screen_already_captured = True
                 messages.append(
@@ -637,6 +742,7 @@ class LumasAIClient:
                 if on_action:
                     on_action("Looking at your live screen...")
                 obs, img_url = pc.execute("see_screen", {})
+                self._note_action(turn_actions, "see_screen", {}, obs, None)
                 tools_executed_this_turn += 1
                 screen_already_captured = True
                 log.info("Live see_screen captured: %s", obs[:260])
@@ -691,10 +797,8 @@ class LumasAIClient:
                     log.info("Lifecycle verify (%s) attempt %d -> pass=%s | %s", fn_name, attempt, verified, last_vmsg)
                     if verified:
                         reply = clean_for_speech(last_vmsg)
-                        self.history.append({"role": "user", "content": prompt})
-                        self.history.append({"role": "assistant", "content": reply})
-                        if len(self.history) > self.config.max_history_turns * 2:
-                            self.history = self.history[-(self.config.max_history_turns * 2) :]
+                        self._note_action(turn_actions, fn_name, fn_args, last_obs, True)
+                        self._remember_turn(prompt, reply, turn_actions)
                         return reply, used_model
                     time.sleep(0.35)
 
@@ -835,11 +939,7 @@ class LumasAIClient:
                         log.warning("Empty-reply retry failed: %s", exc)
                 if not reply:
                     reply = "Sorry, I got an empty response from the AI model just now. Could you say that again?"
-                if self.config.keep_memory:
-                    self.history.append({"role": "user", "content": prompt})
-                    self.history.append({"role": "assistant", "content": reply})
-                    if len(self.history) > self.config.max_history_turns * 2:
-                        self.history = self.history[-(self.config.max_history_turns * 2) :]
+                self._remember_turn(prompt, reply, turn_actions)
                 return reply, used_model
 
             assistant_msg: Dict[str, Any] = {
@@ -913,6 +1013,13 @@ class LumasAIClient:
                 else:
                     obs_with_verify = obs
 
+                self._note_action(
+                    turn_actions,
+                    fn_name,
+                    fn_args,
+                    obs,
+                    (verified if is_mutating else None),
+                )
                 log.info("Tool result (%s): %s", fn_name, obs_with_verify[:280])
 
                 messages.append(
@@ -945,9 +1052,7 @@ class LumasAIClient:
             final_reply = f"I kept trying, but I still couldn't verify it completed: {last_mutating_evidence}"
         else:
             final_reply = "I couldn't finish all steps in one turn. Try asking one step at a time."
-        if self.config.keep_memory:
-            self.history.append({"role": "user", "content": prompt})
-            self.history.append({"role": "assistant", "content": final_reply})
+        self._remember_turn(prompt, final_reply, turn_actions)
         return final_reply, used_model
 
     def close(self) -> None:

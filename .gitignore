@@ -5,9 +5,12 @@ __pycache__/
 *.pyo
 lumas.log
 settings.json
+chats.json
+chats.json.tmp
 dist/
 installer/output/
 build/*
 !build/icon.png
 !build/icon.ico
 *.spec.bak
+@AutomationLog.txt

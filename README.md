@@ -5,8 +5,8 @@
 ## Download Installer (Built via GitHub Actions)
 
 Go to **[Releases](https://github.com/d0x-dev/Lumas-Mark/releases)** or the **Actions** tab to download:
-- `LumasMark-Setup-2.6.0.exe` — Windows x64 Setup Wizard (Start Menu + Desktop shortcut + optional silent Windows startup via Registry & Startup folder)
-- `LumasMark-Portable-2.6.0-win64.zip` — Portable build
+- `LumasMark-Setup-2.7.0.exe` — Windows x64 Setup Wizard (Start Menu + Desktop shortcut + optional silent Windows startup via Registry & Startup folder)
+- `LumasMark-Portable-2.7.0-win64.zip` — Portable build
 
 ## Features
 
@@ -41,6 +41,9 @@ Go to **[Releases](https://github.com/d0x-dev/Lumas-Mark/releases)** or the **Ac
   - Wikipedia MediaWiki API, GitHub REST API (+ optional PAT & README reader), Bing RSS Search, DuckDuckGo Instant Answer, Open-Meteo Weather, IP Geolocation, plus **Custom API Endpoints**
 - **Permissions Center & Memory Controls**:
   - Live microphone level meter, Windows Mic/Sound privacy deep-links, per-tool permission toggles (PC control, OCR, PowerShell, File Tools, Power Control, Web Tools), conversation memory toggle, and custom system instructions
+- **Saved Voice Chats & Stronger Control**:
+  - Every fresh wake starts a new chat; old chats are saved in `chats.json` and survive restarts, with a `chat_history` search tool and recent-chat summary
+  - Per-chat action log (`ACTIONS ALREADY DONE IN THIS CHAT`) keeps the assistant aware of verified actions, and `click_text` uses Windows UI Automation control names before OCR fallback
 
 ## Model History
 

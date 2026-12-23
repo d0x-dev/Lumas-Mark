@@ -13,7 +13,7 @@ from typing import Any, Dict, List
 from dotenv import load_dotenv
 
 APP_NAME = "Lumas Mark"
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.7.0"
 DEVELOPER_NAME = "Furqaan"
 MODEL_NAME = "Lumas Mark2"
 MODEL_RELEASE_DATE = "22 December 2026"

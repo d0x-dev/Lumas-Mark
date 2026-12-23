@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from lumas.extra_tools import (
     EXTRA_OPENAI_TOOLS,
+    chat_history,
     clipboard_control,
     curl_request,
     file_tool,
@@ -60,6 +61,17 @@ try:
     import mss
 except Exception:  # pragma: no cover
     mss = None
+
+try:
+    # Windows UI Automation (github.com/yinkaisheng/Python-UIAutomation-for-Windows)
+    # gives real control names, types and bounds without OCR guessing.
+    import uiautomation as uia
+
+    if hasattr(uia, "SetGlobalSearchTimeout"):
+        uia.SetGlobalSearchTimeout(0.8)
+except Exception as exc:  # pragma: no cover
+    uia = None
+    log.warning("uiautomation unavailable: %s", exc)
 
 
 COMMON_APPS: Dict[str, List[str]] = {
@@ -300,7 +312,7 @@ OPENAI_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "click_text",
-            "description": "Find visible text on the current screen using Windows OCR and click its center (Lumas hides itself briefly so the click hits the real app underneath).",
+            "description": "Find visible text on the current screen and click its center. Uses Windows UI Automation control names first (exact buttons, links, tabs, fields), then Windows OCR as fallback. Lumas hides itself briefly so the click hits the real app underneath.",
             "parameters": {
                 "type": "object",
                 "properties": {"text": {"type": "string", "description": "Exact short visible label to click, e.g. 'Check for updates', 'Guest mode', 'Review'."}},
@@ -518,6 +530,107 @@ def get_active_window_title() -> str:
         return buf.value.strip()
     except Exception:
         return ""
+
+
+_UIA_CLICKABLE_TYPES = {
+    "ButtonControl", "CheckBoxControl", "ComboBoxControl", "CustomControl", "DataItemControl",
+    "EditControl", "HyperlinkControl", "ImageControl", "ListItemControl", "MenuItemControl",
+    "RadioButtonControl", "SliderControl", "SpinnerControl", "SplitButtonControl", "TabItemControl",
+    "TextControl", "ThumbControl", "TreeItemControl",
+}
+
+
+def _uia_find_text_control(target_text: str) -> Optional[Tuple[str, str, int, int]]:
+    """Find a visible control by name with Windows UI Automation (breadth-first, capped).
+
+    Returns (name, control_type, center_x, center_y) or None. Only searches the
+    foreground window and stops after 700 controls or 1.5 seconds so it never
+    stalls the assistant.
+    """
+    if uia is None or not user32:
+        return None
+    q = (target_text or "").strip().lower()
+    if not q:
+        return None
+    q_compact = re.sub(r"[^a-z0-9]", "", q)
+    q_words = [w for w in re.split(r"[^a-z0-9]+", q) if len(w) >= 3]
+    try:
+        hwnd = user32.GetForegroundWindow()
+        root = uia.ControlFromHandle(hwnd) if hwnd else None
+    except Exception:
+        root = None
+    if root is None:
+        return None
+    try:
+        sw, sh = get_screen_size()
+    except Exception:
+        sw, sh = 1920, 1080
+    max_area = sw * sh * 0.65
+    deadline = time.monotonic() + 1.5
+    queue: List[Tuple[Any, int]] = [(root, 0)]
+    visited = 0
+    best: Optional[Tuple[float, str, str, int, int]] = None
+    while queue and visited < 700 and time.monotonic() < deadline:
+        ctrl, depth = queue.pop(0)
+        visited += 1
+        if depth < 7:
+            try:
+                for child in ctrl.GetChildren():
+                    queue.append((child, depth + 1))
+            except Exception:
+                pass
+        if depth == 0:
+            continue
+        try:
+            name = str(ctrl.Name or "").strip()
+        except Exception:
+            continue
+        if not name:
+            continue
+        low = name.lower()
+        score = 0.0
+        if low == q:
+            score = 60.0
+        elif q in low:
+            score = 40.0 + (10.0 * len(q) / max(1, len(low)))
+        elif q_compact and len(q_compact) >= 3:
+            ncompact = re.sub(r"[^a-z0-9]", "", low)
+            if ncompact and (q_compact in ncompact or (len(ncompact) >= 3 and ncompact in q_compact)):
+                score = 35.0
+        elif q_words and all(word in low for word in q_words):
+            score = 30.0
+        if score <= 0:
+            continue
+        try:
+            ctype = ctrl.ControlTypeName
+            if ctype not in _UIA_CLICKABLE_TYPES:
+                continue
+            if not bool(ctrl.IsEnabled):
+                continue
+            rect = ctrl.BoundingRectangle
+            rect_w, rect_h = int(rect.width()), int(rect.height())
+            if rect_w <= 0 or rect_h <= 0:
+                continue
+            if rect_w * rect_h > max_area:
+                continue
+            cx, cy = int(rect.xcenter()), int(rect.ycenter())
+        except Exception:
+            continue
+        if cx < 0 or cy < 0 or cx >= sw or cy >= sh:
+            continue
+        if ctype in {
+            "ButtonControl", "CheckBoxControl", "HyperlinkControl", "MenuItemControl",
+            "RadioButtonControl", "SplitButtonControl", "TabItemControl", "ListItemControl",
+            "TreeItemControl", "DataItemControl",
+        }:
+            score += 15.0
+        if best is None or score > best[0]:
+            best = (score, name, ctype, cx, cy)
+            if score >= 75.0:
+                break
+    if best is None:
+        return None
+    return best[1], best[2], best[3], best[4]
 
 
 def _is_window_cloaked(hwnd: int) -> bool:
@@ -1002,7 +1115,7 @@ class PCController:
         if act in {
             "see_screen", "list_windows", "system_info",
             "get_location", "get_weather", "get_system_stats", "web_lookup",
-            "github_search", "curl_request", "identify_song",
+            "github_search", "curl_request", "identify_song", "chat_history",
             "get_live_status", "list_voices", "set_voice", "set_setting",
         }:
             return True, "Live info read."
@@ -1232,6 +1345,7 @@ class PCController:
             "file_tool": f"File: {args.get('action', '')} {args.get('path', '')}...",
             "set_timer": f"Setting {args.get('label', 'timer')}...",
             "identify_song": "Listening to the song (Shazam)...",
+            "chat_history": "Checking saved chats...",
             "get_live_status": "Checking live settings...",
             "list_voices": "Listing available voices...",
             "set_voice": f"Switching voice to {args.get('voice', '')}...",
@@ -1432,6 +1546,12 @@ class PCController:
                     str(args.get("action", "list")),
                     str(args.get("path", "desktop")),
                     str(args.get("content", "")),
+                ), None
+
+            if act == "chat_history":
+                return chat_history(
+                    str(args.get("query", "")),
+                    int(args.get("limit", 5) or 5),
                 ), None
 
             if act == "set_timer":
@@ -1813,6 +1933,21 @@ class PCController:
         os.startfile(str(target))  # type: ignore[attr-defined]
         return f"Opened {target}."
 
+    def _click_text_uia(self, target_text: str) -> Optional[str]:
+        """Click a visible control by its UI Automation name (more reliable than OCR)."""
+        if uia is None or not user32:
+            return None
+        try:
+            found = _uia_find_text_control(target_text)
+            if not found:
+                return None
+            name, ctype, cx, cy = found
+            self._click_with_hide(cx, cy, "left", 1)
+            return f"Clicked '{name}' at ({cx}, {cy}) using Windows UI Automation ({ctype})."
+        except Exception as exc:
+            log.debug("UI Automation click failed: %s", exc)
+            return None
+
     def _click_with_hide(self, px: int, py: int, btn: str = "left", clicks: int = 1) -> None:
         def _do():
             pyautogui.click(x=px, y=py, button=btn, clicks=clicks)
@@ -1826,6 +1961,10 @@ class PCController:
         q = target_text.strip().lower()
         if not q:
             return "No target text specified."
+        # 0. Real UI Automation first (exact control names, no OCR guessing)
+        uia_clicked = self._click_text_uia(target_text)
+        if uia_clicked:
+            return uia_clicked
         img = self.capture_screen_image(hide_lumas=True)
         lines = run_windows_ocr(img)
         if not lines:

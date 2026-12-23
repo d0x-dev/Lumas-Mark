@@ -3,7 +3,7 @@
 ; optional silent auto-start with Windows (--background), clean uninstaller.
 
 #define MyAppName "Lumas Mark"
-#define MyAppVersion "2.6.0"
+#define MyAppVersion "2.7.0"
 #define MyAppPublisher "Furqaan"
 #define MyAppURL "https://github.com/d0x-dev/Lumas-Mark"
 #define MyAppExeName "LumasMark.exe"

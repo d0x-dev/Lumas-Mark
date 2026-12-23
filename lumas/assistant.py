@@ -1071,7 +1071,7 @@ class LumasController:
     def clear_memory(self) -> None:
         self.ai.clear_history()
         self.window.set_user_text("")
-        self.window.set_reply_text("Memory cleared! What would you like to talk about?")
+        self.window.set_reply_text("Current chat memory cleared! Saved older chats are still in memory.")
 
     def toggle_mute(self) -> None:
         self._muted = not self._muted
@@ -1112,6 +1112,9 @@ class LumasController:
         self._request_seq += 1
         self.tts.stop()
 
+        # Every fresh wake starts a new chat; the old chat is saved in memory.
+        self.ai.start_new_chat()
+
         self._active = True
         self._busy = False
         self.listener.set_mode("active")
@@ -1145,6 +1148,10 @@ class LumasController:
         if self._try_handle_voice_command(clean):
             self.window.set_user_text(clean)
             return
+
+        if not self._active:
+            # Typed message while in standby also starts a fresh chat.
+            self.ai.start_new_chat()
 
         self._active = True
         self._busy = True
@@ -1293,6 +1300,8 @@ class LumasController:
         self._request_seq += 1
         self._busy = False
         self._active = False
+        # Save the finished chat to memory before closing the bubble.
+        self.ai.end_chat()
         self.tts.stop()
         self.tts.play_sleep_chime()
         self.listener.set_mode("standby")
@@ -1332,6 +1341,7 @@ class LumasController:
             self._request_seq += 1
             self.tts.stop()
             self.listener.stop()
+            self.ai.end_chat()
             self.ai.close()
             if self._ipc_server is not None:
                 self._ipc_server.close()

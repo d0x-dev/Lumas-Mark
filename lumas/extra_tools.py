@@ -267,6 +267,20 @@ EXTRA_OPENAI_TOOLS: List[Dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "chat_history",
+            "description": "Search and read saved past voice chats (memory). Use this when the user asks what was done or said earlier, refers to an old chat/session, or wants a reminder of previous work.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Words to search in old chats. Leave empty to list the most recent saved chats."},
+                    "limit": {"type": "integer", "description": "How many chats or matches to return (default 5)."},
+                },
+            },
+        },
+    },
 ]
 
 WMO_CODES: Dict[int, str] = {
@@ -1060,6 +1074,16 @@ def curl_request(url: str, method: str = "GET", headers: str = "", body: str = "
             text = re.sub(r"<[^>]+>", " ", text)
             text = re.sub(r"\s+", " ", text).strip()
         return f"HTTP {resp.status_code} ({ct or 'unknown'}) from {target}:\n{text[:2200]}"
+
+
+def chat_history(query: str = "", limit: int = 5) -> str:
+    """Read saved past voice chats (persistent memory)."""
+    try:
+        from lumas.chat_memory import get_chat_memory
+
+        return get_chat_memory().format_for_tool(query, limit)
+    except Exception as exc:
+        return f"Could not read saved chats: {exc}"
 
 
 def _resolve_path(path_str: str) -> Path:
