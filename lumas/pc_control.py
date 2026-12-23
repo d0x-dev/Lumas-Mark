@@ -532,6 +532,31 @@ def get_active_window_title() -> str:
         return ""
 
 
+def _site_keyword_from_url(raw: str) -> str:
+    """Return a short site word from a URL (amazon.com -> amazon, web.telegram.org -> telegram)."""
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if not re.match(r"^[a-z][a-z0-9+.-]*://", s, re.IGNORECASE):
+        s = "https://" + s
+    try:
+        host = (urllib.parse.urlsplit(s).hostname or "").lower()
+    except Exception:
+        host = ""
+    if host.startswith("www."):
+        host = host[4:]
+    if not host:
+        return ""
+    labels = [p for p in host.split(".") if p]
+    if len(labels) >= 3 and labels[-2] in {"co", "com", "org", "net", "gov", "ac"}:
+        kw = labels[-3]
+    elif len(labels) >= 2:
+        kw = labels[-2]
+    else:
+        kw = labels[0] if labels else ""
+    return kw if len(kw) >= 3 else ""
+
+
 _UIA_CLICKABLE_TYPES = {
     "ButtonControl", "CheckBoxControl", "ComboBoxControl", "CustomControl", "DataItemControl",
     "EditControl", "HyperlinkControl", "ImageControl", "ListItemControl", "MenuItemControl",
@@ -540,11 +565,11 @@ _UIA_CLICKABLE_TYPES = {
 }
 
 
-def _uia_find_text_control(target_text: str) -> Optional[Tuple[str, str, int, int]]:
+def _uia_find_text_control(target_text: str) -> Optional[Tuple[float, str, str, int, int]]:
     """Find a visible control by name with Windows UI Automation (breadth-first, capped).
 
-    Returns (name, control_type, center_x, center_y) or None. Only searches the
-    foreground window and stops after 700 controls or 1.5 seconds so it never
+    Returns (score, name, control_type, center_x, center_y) or None. Only searches
+    the foreground window and stops after 700 controls or 1.5 seconds so it never
     stalls the assistant.
     """
     if uia is None or not user32:
@@ -552,6 +577,7 @@ def _uia_find_text_control(target_text: str) -> Optional[Tuple[str, str, int, in
     q = (target_text or "").strip().lower()
     if not q:
         return None
+    q_core = re.sub(r"\s+(?:button|btn|link|tab|icon|option|menu|item|field|box)$", "", q).strip()
     q_compact = re.sub(r"[^a-z0-9]", "", q)
     q_words = [w for w in re.split(r"[^a-z0-9]+", q) if len(w) >= 3]
     try:
@@ -589,8 +615,10 @@ def _uia_find_text_control(target_text: str) -> Optional[Tuple[str, str, int, in
             continue
         low = name.lower()
         score = 0.0
-        if low == q:
+        if low == q or (q_core and low == q_core):
             score = 60.0
+        elif q_core and (q_core in low or low in q_core):
+            score = 40.0 + (10.0 * min(len(q_core), len(low)) / max(1, len(low)))
         elif q in low:
             score = 40.0 + (10.0 * len(q) / max(1, len(low)))
         elif q_compact and len(q_compact) >= 3:
@@ -628,9 +656,7 @@ def _uia_find_text_control(target_text: str) -> Optional[Tuple[str, str, int, in
             best = (score, name, ctype, cx, cy)
             if score >= 75.0:
                 break
-    if best is None:
-        return None
-    return best[1], best[2], best[3], best[4]
+    return best
 
 
 def _is_window_cloaked(hwnd: int) -> bool:
@@ -1279,10 +1305,58 @@ class PCController:
             return True, f"File action '{faction}' executed."
 
         if act in {"open_url", "web_search"}:
-            time.sleep(0.9)
-            browsers = _find_matching_windows("chrome") + _find_matching_windows("edge")
+            expected: List[str] = []
+            if act == "open_url":
+                raw_urls = args.get("urls")
+                if isinstance(raw_urls, list):
+                    url_items = [str(u) for u in raw_urls if str(u).strip()]
+                elif raw_urls:
+                    url_items = [str(raw_urls)]
+                else:
+                    url_items = [str(args.get("url", ""))]
+                for u in url_items:
+                    kw = _site_keyword_from_url(u)
+                    if kw and kw not in expected:
+                        expected.append(kw)
+            else:
+                site = str(args.get("site", "google")).lower()
+                expected = ["youtube" if "youtube" in site else "google"]
+            time.sleep(0.7)
+            deadline = time.monotonic() + 2.6
+            browsers: List[Tuple[int, str, str]] = []
+            while True:
+                browsers = _find_matching_windows("chrome") + _find_matching_windows("edge")
+                if browsers:
+                    # Drop the browser-name suffix ("... - Google Chrome") so the site word
+                    # "google" never matches the browser's own name by accident.
+                    clean_titles = [
+                        re.sub(
+                            r"\s+-\s+(?:google chrome|microsoft\s*edge|mozilla firefox|brave|opera).*$",
+                            "",
+                            title,
+                            flags=re.IGNORECASE,
+                        )
+                        for _, title, _ in browsers
+                    ]
+                    titles = " | ".join(clean_titles).lower()
+                    if not expected:
+                        return True, f"Verified: browser window '{browsers[0][1]}' is open."
+                    matched = [kw for kw in expected if kw in titles]
+                    if matched:
+                        if len(expected) > 1:
+                            return True, (
+                                f"Verified: browser window '{browsers[0][1]}' is open with requested site "
+                                f"'{matched[0]}' visible ({len(expected)} tabs requested)."
+                            )
+                        return True, f"Verified: browser window '{browsers[0][1]}' is open."
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.3)
             if browsers:
-                return True, f"Verified: browser window '{browsers[0][1]}' is open."
+                return False, (
+                    f"Browser window '{browsers[0][1]}' is open, but the requested site "
+                    f"({', '.join(expected)}) did not appear in its title yet."
+                )
             return False, "No browser window appeared yet."
 
         if act == "open_path":
@@ -1862,6 +1936,11 @@ class PCController:
     def _normalize_url(raw: str) -> str:
         s = raw.strip()
         low = s.lower()
+        # Spoken 'telegram.com' means Telegram Web messenger, not a news site.
+        if low in {"telegram.com", "www.telegram.com", "telegram", "www.telegram"}:
+            return "https://web.telegram.org/"
+        if re.match(r"^https?://(?:www\.)?telegram\.com(?:/.*)?$", s, re.IGNORECASE):
+            return "https://web.telegram.org/"
         if low in COMMON_SITES:
             return COMMON_SITES[low]
         if re.match(r"^https?://", s, re.IGNORECASE):
@@ -1933,15 +2012,17 @@ class PCController:
         os.startfile(str(target))  # type: ignore[attr-defined]
         return f"Opened {target}."
 
-    def _click_text_uia(self, target_text: str) -> Optional[str]:
-        """Click a visible control by its UI Automation name (more reliable than OCR)."""
+    def _click_text_uia(self, target_text: str, min_score: float = 0.0) -> Optional[str]:
+        """Click a visible control by its UI Automation name (exact matches preferred)."""
         if uia is None or not user32:
             return None
         try:
             found = _uia_find_text_control(target_text)
             if not found:
                 return None
-            name, ctype, cx, cy = found
+            score, name, ctype, cx, cy = found
+            if score < min_score:
+                return None
             self._click_with_hide(cx, cy, "left", 1)
             return f"Clicked '{name}' at ({cx}, {cy}) using Windows UI Automation ({ctype})."
         except Exception as exc:
@@ -1961,13 +2042,24 @@ class PCController:
         q = target_text.strip().lower()
         if not q:
             return "No target text specified."
-        # 0. Real UI Automation first (exact control names, no OCR guessing)
-        uia_clicked = self._click_text_uia(target_text)
-        if uia_clicked:
-            return uia_clicked
+        # Browsers expose only their toolbar (Close/Minimize/Tab search) to UI Automation,
+        # not page content. For browsers use OCR on the page; never click toolbar chrome.
+        active = get_active_window_title().lower()
+        is_browser = any(
+            b in active for b in ("google chrome", "microsoft edge", "mozilla firefox", "brave", "opera")
+        )
+        # 0. Strong UI Automation match first for normal desktop apps
+        if not is_browser:
+            uia_clicked = self._click_text_uia(target_text, min_score=60.0)
+            if uia_clicked:
+                return uia_clicked
         img = self.capture_screen_image(hide_lumas=True)
         lines = run_windows_ocr(img)
         if not lines:
+            if not is_browser:
+                uia_clicked = self._click_text_uia(target_text)
+                if uia_clicked:
+                    return uia_clicked
             return "Could not read text on screen via OCR."
         best = None
         # 1. Exact full-line match
@@ -1994,7 +2086,11 @@ class PCController:
                         break
         # 4. Smart keyword match (e.g. "Skip Ad" matches YouTube's newer "Skip" button!)
         if not best:
-            filler = {"the", "a", "an", "ad", "ads", "button", "btn", "icon", "link", "tab", "on", "click", "tap"}
+            filler = {
+                "the", "a", "an", "ad", "ads", "button", "btn", "icon", "link", "tab",
+                "on", "click", "tap", "com", "org", "net", "www", "http", "https",
+                "html", "app", "dev", "ai", "io", "co", "gg",
+            }
             keywords = [w for w in re.split(r"[^a-z0-9]+", q) if len(w) >= 3 and w not in filler]
             for kw in keywords:
                 for item in lines:
@@ -2005,6 +2101,10 @@ class PCController:
                 if best:
                     break
         if not best:
+            if not is_browser:
+                uia_clicked = self._click_text_uia(target_text)
+                if uia_clicked:
+                    return uia_clicked
             return f"Could not find text '{target_text}' on screen ({len(lines)} lines scanned)."
         x, y = int(best["x"]), int(best["y"])
         self._click_with_hide(x, y, "left", 1)

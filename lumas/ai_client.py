@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import time
+import urllib.parse
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
@@ -24,7 +25,7 @@ BASE_PERSONA = (
 )
 
 VISION_FALLBACK_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
-MAX_TOOL_STEPS = 14
+MAX_TOOL_STEPS = 18
 
 MUTATING_TOOLS = {
     "open_app",
@@ -45,6 +46,95 @@ MUTATING_TOOLS = {
     "clipboard",
     "set_brightness",
 }
+
+
+_OPEN_URL_RE = re.compile(
+    r"\b(?:https?://)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|ai|dev|co|in|app|gg)\b(?:/\S*)?"
+)
+
+_NON_URL_ACTION_WORDS = (
+    "click", "tap", "type", "write", "fill", "submit", "press", "scroll",
+    "save", "close", "delete", "copy", "paste", "download", "upload",
+    "sign in", "login", "log in", "play", "pause", "watch", "zoom",
+    "refresh", "reload", "bookmark", "drag", "select",
+)
+
+_SEARCH_QUERY_CUT_RE = re.compile(
+    r"\b(?:after\s+that|afterwards?|then|next|"
+    r"open\s+(?:the\s+)?(?:(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d+)\s+)?tab|"
+    r"(?:in|on|inside)\s+(?:the\s+)?(?:(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d+)\s+)?tab|"
+    r"and\s+(?:open|go|inside|in|on))\b",
+    re.IGNORECASE,
+)
+
+
+def _site_search_url(domain: str, query: str) -> str:
+    """Turn 'amazon.com + search sunglasses' into a real search URL."""
+    raw = re.sub(r"^https?://", "", domain.strip(), flags=re.IGNORECASE)
+    host = raw.split("/")[0].lower()
+    bare = host[4:] if host.startswith("www.") else host
+    q = urllib.parse.quote_plus(query.strip())
+    if "amazon." in bare:
+        return f"https://www.{bare}/s?k={q}"
+    if "youtube." in bare or bare == "youtu.be":
+        return f"https://{host}/results?search_query={q}"
+    if "google." in bare:
+        return f"https://{host}/search?q={q}"
+    if "bing." in bare:
+        return f"https://{host}/search?q={q}"
+    if "flipkart." in bare:
+        return f"https://{host}/search?q={q}"
+    return domain
+
+
+def _extract_search_query(segment: str) -> str:
+    m = re.search(
+        r"\b(?:search(?:\s+for)?|look\s+up|look\s+for|find)\s+(?:the\s+|a\s+|an\s+)?(.+)$",
+        segment,
+        re.IGNORECASE,
+    )
+    if not m:
+        return ""
+    q = m.group(1)
+    cut = _SEARCH_QUERY_CUT_RE.search(q)
+    if cut:
+        q = q[: cut.start()]
+    q = re.sub(r"[^a-z0-9\s'-]", " ", q.lower())
+    q = re.sub(r"\s+", " ", q).strip()
+    q = re.sub(r"\b(?:on|in|at|for|please|now|tab|website|site)\b.*$", "", q).strip()
+    return q[:80] if len(q) >= 2 else ""
+
+
+def _tail_clause(segment: str) -> str:
+    """Keep only text after the last tab/then/after-that marker."""
+    last_end = 0
+    for m in _SEARCH_QUERY_CUT_RE.finditer(segment):
+        last_end = m.end()
+    return segment[last_end:] if last_end else segment
+
+
+def _plan_browser_urls(clean: str) -> List[str]:
+    """Keep URL order and add real search URLs for site + 'search for' requests."""
+    matches = list(_OPEN_URL_RE.finditer(clean))
+    queries_by_domain: Dict[str, str] = {}
+    prev_end = 0
+    for i, match in enumerate(matches):
+        dom = match.group(0).strip()
+        after = clean[match.end() : matches[i + 1].start() if i + 1 < len(matches) else len(clean)]
+        before = clean[prev_end : match.start()]
+        prev_end = match.end()
+        query = _extract_search_query(after) or _extract_search_query(_tail_clause(before))
+        if query and dom not in queries_by_domain:
+            queries_by_domain[dom] = query
+    planned: List[str] = []
+    seen = set()
+    for match in matches:
+        dom = match.group(0).strip()
+        if not dom or dom in seen:
+            continue
+        seen.add(dom)
+        planned.append(_site_search_url(dom, queries_by_domain[dom]) if dom in queries_by_domain else dom)
+    return planned
 
 
 def match_window_action(prompt: str) -> Optional[Tuple[str, Dict[str, Any]]]:
@@ -75,18 +165,18 @@ def match_window_action(prompt: str) -> Optional[Tuple[str, Dict[str, Any]]]:
         if re.fullmatch(r"(?:sleep|put\s+(?:my|the)\s+(?:pc|computer|laptop|windows)\s+to\s+sleep)(?:\s+(?:my|the)\s+(?:pc|computer|laptop|windows))?", clean):
             return "power_control", {"action": "sleep"}
 
-    # Direct multi-URL Chrome opener: handles "open Chrome and in first tab open github.com and in second tab open youtube.com"
+    # Direct browser planner: handles multi-tab requests such as
+    # "in first tab open google.com, in second tab amazon.com search for sunglasses, third tab youtube.com".
+    # Commands with other actions (click/type/watch/sign in...) go to the AI tool loop instead.
     if re.search(r"\b(?:open|go to|navigate|visit)\b", clean):
-        found_urls = re.findall(
-            r"\b(?:https?://)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|ai|dev|co|in|app|gg)\b(?:/\S*)?",
-            clean,
+        has_other_action = any(
+            re.search(rf"\b{re.escape(word)}\b", clean) for word in _NON_URL_ACTION_WORDS
         )
-        # Deduplicate preserving order
-        seen_u = set()
-        uniq_urls = [u for u in found_urls if not (u in seen_u or seen_u.add(u))]
-        if uniq_urls:
-            browser = "edge" if "edge" in clean else "chrome"
-            return "open_url", {"urls": uniq_urls, "browser": browser}
+        if not has_other_action:
+            planned_urls = _plan_browser_urls(clean)
+            if planned_urls:
+                browser = "edge" if "edge" in clean else "chrome"
+                return "open_url", {"urls": planned_urls, "browser": browser}
 
     # Skip compound non-URL commands ("open notepad and type hi") so multi-step AI handles them
     if " and " in f" {clean} ":

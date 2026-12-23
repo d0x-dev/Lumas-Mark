@@ -5,8 +5,8 @@
 ## Download Installer (Built via GitHub Actions)
 
 Go to **[Releases](https://github.com/d0x-dev/Lumas-Mark/releases)** or the **Actions** tab to download:
-- `LumasMark-Setup-2.7.0.exe` — Windows x64 Setup Wizard (Start Menu + Desktop shortcut + optional silent Windows startup via Registry & Startup folder)
-- `LumasMark-Portable-2.7.0-win64.zip` — Portable build
+- `LumasMark-Setup-2.7.1.exe` — Windows x64 Setup Wizard (Start Menu + Desktop shortcut + optional silent Windows startup via Registry & Startup folder)
+- `LumasMark-Portable-2.7.1-win64.zip` — Portable build
 
 ## Features
 
@@ -44,6 +44,7 @@ Go to **[Releases](https://github.com/d0x-dev/Lumas-Mark/releases)** or the **Ac
 - **Saved Voice Chats & Stronger Control**:
   - Every fresh wake starts a new chat; old chats are saved in `chats.json` and survive restarts, with a `chat_history` search tool and recent-chat summary
   - Per-chat action log (`ACTIONS ALREADY DONE IN THIS CHAT`) keeps the assistant aware of verified actions, and `click_text` uses Windows UI Automation control names before OCR fallback
+  - Multi-tab browser planner builds real search URLs (e.g. Amazon search for sunglasses) and verifies the requested site appears in the browser title; click_text never clicks browser toolbar controls
 
 ## Model History
 
